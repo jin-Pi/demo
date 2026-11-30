@@ -12,6 +12,29 @@ unattended.
 
 > Subscriptions are available on Pi Testnet only for now. The job needs Node.js 20 or later.
 
+## Quick start
+
+1. In `backend/.env`, set your merchant wallet's secret seed and your service id:
+
+   ```shell
+   PI_MERCHANT_SECRET=S...
+   PI_SUBSCRIPTION_SERVICE_ID=<your service id>
+   ```
+
+2. Build the backend, then run the job:
+
+   ```shell
+   cd backend
+   yarn install && yarn build
+
+   yarn process-subscriptions --simulate   # preview: shows what would be charged, spends nothing
+   yarn process-subscriptions              # collect the renewals that are due, once
+   yarn process-subscriptions --every 5    # keep collecting, every 5 minutes, until Ctrl-C
+   ```
+
+`--every` is the easiest way to try the job or keep it running in a terminal. On a server, schedule it
+instead (see [Schedule it](#schedule-it)).
+
 ## Configuration
 
 The job reads its settings from environment variables. Nothing is hard-coded: set them to your own
@@ -22,7 +45,7 @@ service and wallet.
 | `PI_MERCHANT_SECRET` | yes | Secret seed (starts with `S`) of the wallet that owns the service. |
 | `PI_SUBSCRIPTION_SERVICE_ID` | yes | Your service's id on the Subscription contract. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
-| `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. |
+| `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. The `--simulate` flag does the same for one command. |
 | `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 */12 * * *` (every 12 hours). |
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
@@ -32,17 +55,16 @@ The merchant wallet pays the transaction fees (about 0.01–0.02 Pi per batch on
 
 ## Run it once
 
-Try it in `simulate` mode first. It shows what each batch would do without sending anything:
+Try it with `--simulate` first. It shows what each batch would do without sending anything:
 
 ```shell
 cd backend
 yarn install && yarn build
-PI_MERCHANT_SECRET=S... PI_SUBSCRIPTION_SERVICE_ID=<your service id> SUBSCRIPTION_PROCESS_MODE=simulate \
-  yarn process-subscriptions
+yarn process-subscriptions --simulate
 ```
 
-The variables can also go in `backend/.env` (see `backend/.env.example`). Drop
-`SUBSCRIPTION_PROCESS_MODE=simulate` to collect the renewals for real.
+The job reads `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID` from `backend/.env` (see
+`backend/.env.example`) or from the environment. Drop `--simulate` to collect the renewals for real.
 
 The output has one line per batch, then a summary:
 

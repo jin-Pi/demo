@@ -12,8 +12,15 @@
 //   SUBSCRIPTION_PROCESS_MODE          optional: "submit" (default) sends transactions,
 //                                      "simulate" only previews each batch and spends nothing
 //
-// Exits with status 0 when every batch ran, 1 otherwise, so cron (or whatever runs it) can alert on failures.
+// Usage (from backend/, after `yarn build`):
+//   yarn process-subscriptions               run once
+//   yarn process-subscriptions --simulate    run once as a preview: spends nothing
+//   yarn process-subscriptions --every 5     keep running, every 5 minutes, until Ctrl-C (no cron needed)
+//
+// Run once, it exits with status 0 when every batch ran, 1 otherwise, so cron (or whatever runs it) can
+// alert on failures.
 
+import { parseArgs } from "util";
 import dotenv from "dotenv";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
 
@@ -30,11 +37,32 @@ type Config = {
   mode: Mode;
 };
 
-function readConfig(): Config {
+type Options = {
+  simulate: boolean;
+  everyMinutes: number | null;
+};
+
+function readOptions(): Options {
+  const { values } = parseArgs({
+    options: {
+      simulate: { type: "boolean", default: false },
+      every: { type: "string" },
+    },
+  });
+  if (values.every === undefined) return { simulate: !!values.simulate, everyMinutes: null };
+
+  const everyMinutes = Number(values.every);
+  if (!Number.isFinite(everyMinutes) || everyMinutes <= 0) {
+    throw new Error(`--every takes a number of minutes greater than 0, got "${values.every}".`);
+  }
+  return { simulate: !!values.simulate, everyMinutes };
+}
+
+function readConfig(options: Options): Config {
   const merchantSecret = (process.env.PI_MERCHANT_SECRET || "").trim();
   const serviceId = (process.env.PI_SUBSCRIPTION_SERVICE_ID || "").trim();
   const batchSizeText = (process.env.SUBSCRIPTION_PROCESS_BATCH_SIZE || "").trim();
-  const modeText = (process.env.SUBSCRIPTION_PROCESS_MODE || "submit").trim();
+  const modeText = options.simulate ? "simulate" : (process.env.SUBSCRIPTION_PROCESS_MODE || "submit").trim();
 
   const missing: string[] = [];
   if (!merchantSecret) missing.push("PI_MERCHANT_SECRET");
@@ -66,8 +94,8 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-async function run(): Promise<boolean> {
-  const { merchantSecret, serviceId, batchSize, mode } = readConfig();
+async function run(config: Config): Promise<boolean> {
+  const { merchantSecret, serviceId, batchSize, mode } = config;
   const started = Date.now();
   log(`Processing service ${serviceId} (mode ${mode}, batch size ${batchSize})`);
 
@@ -136,9 +164,32 @@ function log(message: string) {
   console.log(`[${new Date().toISOString()}] [process-subscriptions] ${message}`);
 }
 
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function main(): Promise<number> {
+  // Bad flags or settings stop the job right away, even with --every.
+  const options = readOptions();
+  const config = readConfig(options);
+
+  if (options.everyMinutes === null) return (await run(config)) ? 0 : 1;
+
+  // One run at a time: the next run starts `everyMinutes` after the previous one ends, so runs never overlap.
+  log(`Running every ${options.everyMinutes} minute(s). Press Ctrl-C to stop.`);
+  for (;;) {
+    try {
+      await run(config);
+    } catch (err) {
+      log(`FAILED: ${describeError(err)}`);
+    }
+    await sleep(options.everyMinutes * 60 * 1000);
+  }
+}
+
 // Exit explicitly: under PM2 the IPC channel to the PM2 daemon would otherwise keep the process alive.
-run()
-  .then((ok) => process.exit(ok ? 0 : 1))
+main()
+  .then((code) => process.exit(code))
   .catch((err) => {
     log(`FAILED: ${describeError(err)}`);
     process.exit(1);
