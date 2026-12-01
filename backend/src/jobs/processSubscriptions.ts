@@ -36,6 +36,18 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+// The batch being sent, if any, for the log line when the job is stopped (Ctrl-C, or the container stopping).
+let inFlight: string | undefined;
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  process.on(signal, () => {
+    if (inFlight) log(`Stopped during batch ${inFlight}. The next run collects whatever is still due.`);
+    process.exit(code);
+  });
+}
+
 // A batch that failed in a way that can't have charged anyone is tried this many times in total.
 const BATCH_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 5000;
@@ -146,16 +158,22 @@ async function previewFirstBatch(settings: Settings) {
 }
 
 // Runs one batch (a preview in simulate mode) and logs what it did.
+// Runs one batch (a preview in simulate mode) and logs what it did.
 async function processBatch(settings: Settings, offset: number, range: string): Promise<Totals> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;
   if (mode === "simulate") return logBatch(range, mode, await simulateBatch(settings, offset));
-  const { txid, ledger, result } = await SmartContract.Subscription.process(
-    merchantSecret,
-    serviceId,
-    offset,
-    batchSize,
-  );
-  return logBatch(range, mode, result, `txid ${txid}, ledger ${ledger}`);
+  inFlight = range;
+  try {
+    const { txid, ledger, result } = await SmartContract.Subscription.process(
+      merchantSecret,
+      serviceId,
+      offset,
+      batchSize,
+    );
+    return logBatch(range, mode, result, `txid ${txid}, ledger ${ledger}`);
+  } finally {
+    inFlight = undefined;
+  }
 }
 
 function logBatch(range: string, mode: Settings["mode"], result: Totals, note?: string): Totals {

@@ -139,6 +139,21 @@ describe("processSubscriptions: modes and settings", { concurrency: true }, () =
     });
   }
 
+  for (const value of ["1e1", "0x14", "4294967296"]) {
+    it(`refuses SUBSCRIPTION_PROCESS_EVERY_MINUTES / BATCH_SIZE written as ${value}`, async () => {
+      for (const name of ["SUBSCRIPTION_PROCESS_EVERY_MINUTES", "SUBSCRIPTION_PROCESS_BATCH_SIZE"]) {
+        const r = await job({}, { args: ["--start"], env: { [name]: value } });
+        assert.equal(r.code, 1, `${name}=${value}: ${r.out}`);
+        assert.match(r.out, new RegExp(`${name} must be a whole number`));
+      }
+    });
+  }
+
+  it("says which batch was in flight when it's stopped", async () => {
+    const r = await job({}, { env: { FAKE_DELAY_MS: "1500" }, stopAfterMs: 2000 });
+    assert.match(r.out, /Stopped during batch \[0, 20\)\. The next run collects whatever is still due\./);
+  });
+
   it("refuses a batch size that isn't a whole number", async () => {
     const r = await job({}, { env: { SUBSCRIPTION_PROCESS_BATCH_SIZE: "2.5" } });
     assert.equal(r.code, 1);
@@ -220,4 +235,37 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.match(r.out, /Setup cancelled/);
     assert.equal(read(path.join(r.dir, "backend/.env")), null);
   });
+});
+
+describe("Docker: docker/processes.config.js", () => {
+  const apps = (env) => {
+    const config = path.join(BACKEND, "docker/processes.config.js");
+    const script = `console.log(JSON.stringify(require(${JSON.stringify(config)}).apps))`;
+    const result = require("node:child_process").spawnSync(process.execPath, ["-e", script], {
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+    });
+    return JSON.parse(result.stdout);
+  };
+
+  it("runs the job's own loop (--start) when both settings are set, so runs never overlap", () => {
+    const job = apps({ PI_SUBSCRIPTION_SERVICE_ID: "7", PI_MERCHANT_SECRET: SECRET }).find(
+      (app) => app.name === "process-subscriptions",
+    );
+    assert.equal(job.args, "--start");
+    assert.equal(job.cron_restart, undefined);
+  });
+
+  for (const env of [
+    {},
+    { PI_SUBSCRIPTION_SERVICE_ID: "7" },
+    { PI_SUBSCRIPTION_SERVICE_ID: " ", PI_MERCHANT_SECRET: SECRET },
+  ]) {
+    it(`leaves the job out without both settings: ${JSON.stringify(env)}`, () => {
+      assert.deepEqual(
+        apps(env).map((app) => app.name),
+        ["demoapp-backend"],
+      );
+    });
+  }
 });

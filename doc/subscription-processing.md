@@ -38,10 +38,9 @@ service and wallet.
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | yes | Secret seed (starts with `S`) of the wallet that owns the service. |
 | `PI_SUBSCRIPTION_SERVICE_ID` | yes | Your service's id on the Subscription contract. |
-| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | How often `yarn subscriptions:start` runs the job, a whole number of minutes from 1 to 35791 (about 24 days). Default `60`. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | Minutes between runs, for `yarn subscriptions:start` and the Docker deployment: a whole number from 1 to 35791 (about 24 days). Default `60`. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
 | `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. |
-| `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 * * * *` (every hour). An invalid pattern is logged and the default is used instead. |
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
 environment variable or your `.env` file on the server, never in the code, a commit or the frontend.
@@ -103,17 +102,17 @@ the `.env` file at the root of the repository:
 ```shell
 PI_MERCHANT_SECRET=S...
 PI_SUBSCRIPTION_SERVICE_ID=<your service id>
-# optional:
-SUBSCRIPTION_PROCESS_CRON=0 * * * *
+# optional, minutes between runs:
+SUBSCRIPTION_PROCESS_EVERY_MINUTES=60
 ```
 
 Then rebuild and restart the backend: `docker-compose up -d --build backend`. The job runs once when the
-container starts, then on the schedule. It isn't scheduled at all while `PI_SUBSCRIPTION_SERVICE_ID` or
+container starts, then `SUBSCRIPTION_PROCESS_EVERY_MINUTES` after each run ends. It isn't scheduled at all while `PI_SUBSCRIPTION_SERVICE_ID` or
 `PI_MERCHANT_SECRET` is empty. Read its output with `docker-compose logs backend`.
 
-Pick a schedule that runs at least once per billing period of your service. If a run is still going when
-the next one is due, PM2 stops it and starts a new one. That's safe (the next run charges whatever is
-still due), but keep the interval longer than a run takes.
+Pick an interval that runs at least once per billing period of your service. The next run only starts after
+the previous one ends, so runs never overlap and a long run is never cut short. If the job exits (for example
+over a bad setting), PM2 starts it again after a minute.
 
 ### Your own server (crontab)
 

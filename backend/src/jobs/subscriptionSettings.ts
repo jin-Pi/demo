@@ -6,10 +6,9 @@
 //   Setting                               Default        What it does
 //   PI_MERCHANT_SECRET                    (required)     secret seed (S...) of the wallet that owns the service
 //   PI_SUBSCRIPTION_SERVICE_ID            (required)     the service's id on the Subscription contract
-//   SUBSCRIPTION_PROCESS_EVERY_MINUTES    60             how often `yarn subscriptions:start` runs the job
+//   SUBSCRIPTION_PROCESS_EVERY_MINUTES    60             minutes between runs (`yarn subscriptions:start`, and Docker)
 //   SUBSCRIPTION_PROCESS_BATCH_SIZE       20             subscriptions per transaction
 //   SUBSCRIPTION_PROCESS_MODE             submit         "submit" sends transactions, "simulate" only previews
-//   SUBSCRIPTION_PROCESS_CRON             0 * * * *      Docker only: when PM2 runs the job (backend/docker/processes.config.js)
 
 import dotenv from "dotenv";
 
@@ -55,10 +54,12 @@ export function readSettings(simulate = false): Settings {
     throw new Error(`PI_SUBSCRIPTION_SERVICE_ID must be a whole number, got "${serviceId}".`);
   }
 
+  // pi-backend takes a limit up to 2^32 - 1 (much smaller batches already hit a transaction's resource limits).
   const batchSize = wholeNumber(
     "SUBSCRIPTION_PROCESS_BATCH_SIZE",
     env("SUBSCRIPTION_PROCESS_BATCH_SIZE"),
     DEFAULTS.batchSize,
+    0xffffffff,
   );
 
   const mode = simulate ? "simulate" : env("SUBSCRIPTION_PROCESS_MODE") || DEFAULTS.mode;
@@ -85,11 +86,11 @@ export function readEveryMinutes(flag?: string): number {
   );
 }
 
-// A whole number from 1 to max, or the fallback when the setting is empty.
-function wholeNumber(name: string, text: string, fallback: number, max = Number.MAX_SAFE_INTEGER, hint = ""): number {
+// A whole number from 1 to max, written in plain digits, or the fallback when the setting is empty.
+function wholeNumber(name: string, text: string, fallback: number, max: number, hint = ""): number {
   if (!text) return fallback;
   const value = Number(text);
-  if (!Number.isInteger(value) || value < 1 || value > max) {
+  if (!/^\d+$/.test(text) || value < 1 || value > max) {
     throw new Error(`${name} must be a whole number from 1 to ${max}, got "${text}".${hint}`);
   }
   return value;
