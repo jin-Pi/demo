@@ -11,8 +11,11 @@
 //   SUBSCRIPTION_PROCESS_MODE             submit         "submit" sends transactions, "simulate" only previews
 
 import dotenv from "dotenv";
+import path from "path";
 
-dotenv.config();
+// backend/.env, where `yarn subscriptions:setup` saves the settings, wherever the job is started from. Variables
+// already in the environment (for example from Docker) win.
+dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 
 export const DEFAULTS = {
   everyMinutes: 60,

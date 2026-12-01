@@ -57,7 +57,8 @@ const RETRY_DELAY_MS = 5000;
 //   more this run; the next run collects whatever is still due, and the contract never charges a renewal twice.
 // - "retry": it definitely didn't land (included but failed, refused by the RPC server, or expired without being
 //   included: NOT_FOUND), or an RPC request failed before anything was sent. At most a fee was spent, so try again.
-//   (pi-backend already retries the usual on-chain failure, a subscription falling due mid-call, once itself.)
+//   pi-backend already retries the usual on-chain failure, a subscription falling due mid-call, once itself; when
+//   several fall due seconds apart, its retry can hit the next one, and this retry 5 s later usually gets through.
 // - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch.
 function onFailure(err: unknown): "stop" | "retry" | "skip" {
   if (!(err instanceof PiSubscriptionError)) return "skip";
@@ -157,7 +158,6 @@ async function previewFirstBatch(settings: Settings) {
   }
 }
 
-// Runs one batch (a preview in simulate mode) and logs what it did.
 // Runs one batch (a preview in simulate mode) and logs what it did.
 async function processBatch(settings: Settings, offset: number, range: string): Promise<Totals> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;

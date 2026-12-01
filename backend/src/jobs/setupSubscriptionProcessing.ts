@@ -52,12 +52,15 @@ function createPrompter() {
 function saveToEnvFile(file: string, values: Record<string, string>) {
   const source = fs.existsSync(file) ? file : BACKEND_ENV_EXAMPLE;
   let text = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
-  for (const key of Object.keys(values)) {
-    const line = `${key}=${values[key]}`;
-    const pattern = new RegExp(`^${key}=.*$`, "m");
-    text = pattern.test(text)
-      ? text.replace(pattern, line)
-      : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`;
+  for (const [key, value] of Object.entries(values)) {
+    // Replace the first KEY= line and drop any later duplicate, which dotenv would otherwise read instead.
+    let found = false;
+    text = text.replace(new RegExp(`^${key}=.*(?:\n|$)`, "gm"), (match) => {
+      if (found) return "";
+      found = true;
+      return `${key}=${value}${match.endsWith("\n") ? "\n" : ""}`;
+    });
+    if (!found) text += `${text && !text.endsWith("\n") ? "\n" : ""}${key}=${value}\n`;
   }
   fs.writeFileSync(file, text, { mode: 0o600 });
   // The mode above only applies to a new file: an existing .env keeps its permissions unless they're set.
