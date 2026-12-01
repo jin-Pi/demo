@@ -47,6 +47,13 @@ export function readSettings(simulate = false): Settings {
   if (missing.length > 0) {
     throw new Error(`Missing ${missing.join(" and ")}. Run \`yarn subscriptions:setup\` to set them.`);
   }
+  // Checked here so that a typo stops the job right away, even when it's meant to keep running.
+  if (!/^S[A-Z2-7]{55}$/.test(merchantSecret)) {
+    throw new Error("PI_MERCHANT_SECRET must be a secret seed: 56 characters starting with S.");
+  }
+  if (!/^\d+$/.test(serviceId)) {
+    throw new Error(`PI_SUBSCRIPTION_SERVICE_ID must be a whole number, got "${serviceId}".`);
+  }
 
   const batchSize = wholeNumber(
     "SUBSCRIPTION_PROCESS_BATCH_SIZE",

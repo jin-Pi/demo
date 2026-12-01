@@ -70,8 +70,9 @@ even when nothing is due, so keep it funded and don't run the job much more ofte
 
 ## On a server
 
-- **Docker deployment:** when `setup` asks "Also save them for the Docker deployment?", answer `y`, then
-  run `docker-compose up -d --build backend` from the repository root. The backend container then runs the
+- **Docker deployment:** when `setup` asks "Also save them for the Docker deployment?", answer `y` (the root
+  `.env` must already exist, see [deployment.md](../../../doc/deployment.md)), then run
+  `docker-compose up -d --build backend` from the repository root. The backend container then runs the
   job on `SUBSCRIPTION_PROCESS_CRON` by itself. Logs: `docker-compose logs backend`.
 - **Without Docker:** keep `yarn subscriptions:start` running (for example with `pm2 start "yarn
   subscriptions:start"`), or add `yarn process-subscriptions` to your crontab.
@@ -86,3 +87,4 @@ Details, including a crontab line and the warning about A2U payments from the sa
 | [`processSubscriptions.ts`](./processSubscriptions.ts) | The job: pages through the service's subscriptions and calls `process`, one batch per transaction. |
 | [`subscriptionSettings.ts`](./subscriptionSettings.ts) | Every setting and its default, in one place. |
 | [`setupSubscriptionProcessing.ts`](./setupSubscriptionProcessing.ts) | `yarn subscriptions:setup`: asks for the two required settings, checks them, saves them. |
+| [`../../test/jobs/`](../../test/jobs/) | Tests: `yarn test:jobs` runs the job and setup against a fake `pi-backend` (no network, nothing spent). |

@@ -47,13 +47,11 @@ function createPrompter() {
   return { ask, close: () => rl.close() };
 }
 
-// Sets KEY=value in an env file, keeping every other line as it is. A new backend/.env starts from .env.example.
+// Sets KEY=value in an env file, keeping every other line as it is. A new backend/.env starts from .env.example
+// (the root .env is only ever updated, never created here).
 function saveToEnvFile(file: string, values: Record<string, string>) {
-  let text = fs.existsSync(file)
-    ? fs.readFileSync(file, "utf8")
-    : file === BACKEND_ENV && fs.existsSync(BACKEND_ENV_EXAMPLE)
-      ? fs.readFileSync(BACKEND_ENV_EXAMPLE, "utf8")
-      : "";
+  const source = fs.existsSync(file) ? file : BACKEND_ENV_EXAMPLE;
+  let text = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
   for (const key of Object.keys(values)) {
     const line = `${key}=${values[key]}`;
     const pattern = new RegExp(`^${key}=.*$`, "m");
@@ -93,14 +91,18 @@ async function main(): Promise<number> {
     console.log(`Saved to ${path.relative(process.cwd(), BACKEND_ENV)}.`);
 
     // No answer counts as "no": the settings are already saved to backend/.env at this point.
-    const docker = (
-      await ask("Also save them for the Docker deployment (root .env)? [y/N] ").catch(() => "")
-    ).toLowerCase();
-    if (docker === "y" || docker === "yes") {
-      saveToEnvFile(DOCKER_ENV, values);
-      console.log(
-        `Saved to ${path.relative(process.cwd(), DOCKER_ENV)}. Restart with: docker-compose up -d --build backend`,
-      );
+    const answer = await ask("Also save them for the Docker deployment (root .env)? [y/N] ").catch(() => "");
+    if (["y", "yes"].includes(answer.toLowerCase())) {
+      const dockerEnv = path.relative(process.cwd(), DOCKER_ENV);
+      if (fs.existsSync(DOCKER_ENV)) {
+        saveToEnvFile(DOCKER_ENV, values);
+        console.log(`Saved to ${dockerEnv}. Restart with: docker-compose up -d --build backend`);
+      } else {
+        // The Docker deployment needs the rest of the root .env too (database, session secret, URLs).
+        console.log(
+          `There's no ${dockerEnv} yet. Create it from .env.example (see doc/deployment.md), then run this again.`,
+        );
+      }
     }
 
     console.log("\nNext:");

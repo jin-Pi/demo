@@ -41,7 +41,7 @@ service and wallet.
 | `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | How often `yarn subscriptions:start` runs the job, a whole number of minutes from 1 to 35791 (about 24 days). Default `60`. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
 | `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. |
-| `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 * * * *` (every hour). |
+| `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 * * * *` (every hour). An invalid pattern is logged and the default is used instead. |
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
 environment variable or your `.env` file on the server, never in the code, a commit or the frontend.

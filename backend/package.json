@@ -13,7 +13,8 @@
     "subscriptions:setup": "tsc && node ./build/jobs/setupSubscriptionProcessing.js",
     "subscriptions:preview": "tsc && node ./build/jobs/processSubscriptions.js --simulate",
     "subscriptions:run": "tsc && node ./build/jobs/processSubscriptions.js",
-    "subscriptions:start": "tsc && node ./build/jobs/processSubscriptions.js --start"
+    "subscriptions:start": "tsc && node ./build/jobs/processSubscriptions.js --start",
+    "test:jobs": "tsc && node --test test/jobs/*.test.js"
   },
   "dependencies": {
     "axios": "^1.7.9",

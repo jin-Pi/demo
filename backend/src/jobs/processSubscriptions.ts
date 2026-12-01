@@ -64,7 +64,7 @@ function onFailure(err: unknown): "stop" | "retry" | "skip" {
 }
 
 async function run(settings: Settings): Promise<boolean> {
-  const { merchantSecret, serviceId, batchSize, mode } = settings;
+  const { serviceId, batchSize, mode } = settings;
   const started = Date.now();
   log(`Processing service ${serviceId} (mode ${mode}, batch size ${batchSize})`);
 
@@ -80,38 +80,13 @@ async function run(settings: Settings): Promise<boolean> {
   let failedBatches = 0;
 
   for (let offset = 0; offset < total; offset += batchSize) {
-    const range = `[${offset}, ${Math.min(offset + batchSize, total)})`;
-    let outcome: "done" | "failed" | "stop" = "failed";
-    for (let attempt = 1; attempt <= BATCH_ATTEMPTS; attempt += 1) {
-      try {
-        // In simulate mode, the first batch was already simulated for the preview above.
-        add(
-          totals,
-          mode === "simulate" && offset === 0
-            ? logBatch(range, mode, preview)
-            : await processBatch(settings, offset, range),
-        );
-        outcome = "done";
-        break;
-      } catch (err) {
-        log(`${range} FAILED: ${describeError(err)}`);
-        const next = onFailure(err);
-        if (next === "stop") {
-          log(
-            "Stopping this run: the transaction above may have landed (look up its txid if you need to know). " +
-              "The next run collects whatever is still due.",
-          );
-          outcome = "stop";
-        } else if (next === "retry" && attempt < BATCH_ATTEMPTS) {
-          log(`${range} retrying in ${RETRY_DELAY_MS / 1000}s...`);
-          await sleep(RETRY_DELAY_MS);
-          continue;
-        }
-        break;
-      }
+    const outcome = await runBatch(settings, offset, total, preview);
+    if (outcome === "stop" || outcome === "failed") {
+      failedBatches += 1;
+      if (outcome === "stop") break;
+    } else {
+      add(totals, outcome);
     }
-    if (outcome !== "done") failedBatches += 1;
-    if (outcome === "stop") break;
   }
 
   const verb = mode === "simulate" ? "would charge" : "charged";
@@ -121,6 +96,37 @@ async function run(settings: Settings): Promise<boolean> {
       `of ${total} subscription(s); ${failedBatches} batch(es) failed.`,
   );
   return failedBatches === 0;
+}
+
+// Runs the batch starting at offset, trying it once more when that's safe (see onFailure). Returns what it did,
+// or "failed", or "stop" when the run must end here.
+async function runBatch(
+  settings: Settings,
+  offset: number,
+  total: number,
+  preview: Totals,
+): Promise<Totals | "failed" | "stop"> {
+  const range = `[${offset}, ${Math.min(offset + settings.batchSize, total)})`;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      // In simulate mode, the first batch was already simulated for the preview.
+      if (settings.mode === "simulate" && offset === 0) return logBatch(range, settings.mode, preview);
+      return await processBatch(settings, offset, range);
+    } catch (err) {
+      log(`${range} FAILED: ${describeError(err)}`);
+      const next = onFailure(err);
+      if (next === "stop") {
+        log(
+          "Stopping this run: the transaction above may have landed (look up its txid if you need to know). " +
+            "The next run collects whatever is still due.",
+        );
+        return "stop";
+      }
+      if (next === "skip" || attempt === BATCH_ATTEMPTS) return "failed";
+      log(`${range} retrying in ${RETRY_DELAY_MS / 1000}s...`);
+      await sleep(RETRY_DELAY_MS);
+    }
+  }
 }
 
 function simulateBatch({ merchantSecret, serviceId, batchSize }: Settings, offset: number) {
