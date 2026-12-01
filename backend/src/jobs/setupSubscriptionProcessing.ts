@@ -1,0 +1,100 @@
+// `yarn subscriptions:setup`: asks for the two settings the subscription processing job needs, checks them
+// against the Subscription contract, and saves them to backend/.env (and, if you want, to the root .env that
+// the Docker deployment reads). Nothing is saved if the check fails. Run it again any time to change them.
+
+import fs from "fs";
+import path from "path";
+import readline from "readline";
+import { SmartContract, PiSubscriptionError } from "pi-backend";
+
+const BACKEND_ENV = path.resolve(__dirname, "../../.env");
+const BACKEND_ENV_EXAMPLE = path.resolve(__dirname, "../../.env.example");
+const DOCKER_ENV = path.resolve(__dirname, "../../../.env");
+
+// Reads answers one line at a time. Works when typing and when the answers are piped in.
+function createPrompter() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const lines = rl[Symbol.asyncIterator]();
+  // Hide what's typed for the secret: it never appears on screen.
+  let muted = false;
+  const internal = rl as unknown as { _writeToOutput: (s: string) => void };
+  const write = internal._writeToOutput.bind(rl);
+  internal._writeToOutput = (s: string) => {
+    if (!muted) write(s);
+  };
+
+  async function ask(question: string, hidden = false): Promise<string> {
+    process.stdout.write(question);
+    muted = hidden;
+    const { value, done } = await lines.next();
+    muted = false;
+    if (hidden) process.stdout.write("\n");
+    if (done) throw new Error("Setup cancelled: no answer given. Nothing was saved.");
+    return String(value).trim();
+  }
+  return { ask, close: () => rl.close() };
+}
+
+// Sets KEY=value in an env file, keeping every other line as it is. A new backend/.env starts from .env.example.
+function saveToEnvFile(file: string, values: Record<string, string>) {
+  let text = fs.existsSync(file)
+    ? fs.readFileSync(file, "utf8")
+    : file === BACKEND_ENV && fs.existsSync(BACKEND_ENV_EXAMPLE)
+      ? fs.readFileSync(BACKEND_ENV_EXAMPLE, "utf8")
+      : "";
+  for (const key of Object.keys(values)) {
+    const line = `${key}=${values[key]}`;
+    const pattern = new RegExp(`^${key}=.*$`, "m");
+    text = pattern.test(text) ? text.replace(pattern, line) : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`;
+  }
+  fs.writeFileSync(file, text, { mode: 0o600 });
+}
+
+async function main(): Promise<number> {
+  const { ask, close } = createPrompter();
+  try {
+    console.log("Subscription processing setup. You need two things:");
+    console.log("  - the secret seed (starts with S) of the wallet that owns your subscription service");
+    console.log("  - the service's id\n");
+
+    const merchantSecret = await ask("Merchant wallet secret seed (hidden): ", true);
+    const serviceId = await ask("Subscription service id: ");
+
+    console.log("\nChecking on Pi Testnet (nothing is sent)...");
+    try {
+      const preview = await SmartContract.Subscription.process(merchantSecret, serviceId, 0, 1, { mode: "simulate" });
+      console.log(`OK: this wallet owns service ${serviceId}, which has ${preview.total} subscription(s).`);
+    } catch (err) {
+      console.log(`Not saved. ${err instanceof PiSubscriptionError ? `${err.code}: ${err.message}` : String(err)}`);
+      if (err instanceof PiSubscriptionError && err.contractErrorName === "NotServiceOwner") {
+        console.log("Use the secret seed of the wallet that registered this service.");
+      }
+      return 1;
+    }
+
+    const values = { PI_MERCHANT_SECRET: merchantSecret, PI_SUBSCRIPTION_SERVICE_ID: serviceId };
+    saveToEnvFile(BACKEND_ENV, values);
+    console.log(`Saved to ${path.relative(process.cwd(), BACKEND_ENV)}.`);
+
+    // No answer counts as "no": the settings are already saved to backend/.env at this point.
+    const docker = (await ask("Also save them for the Docker deployment (root .env)? [y/N] ").catch(() => "")).toLowerCase();
+    if (docker === "y" || docker === "yes") {
+      saveToEnvFile(DOCKER_ENV, values);
+      console.log(`Saved to ${path.relative(process.cwd(), DOCKER_ENV)}. Restart with: docker-compose up -d --build backend`);
+    }
+
+    console.log("\nNext:");
+    console.log("  yarn subscriptions:preview   see what would be charged (spends nothing)");
+    console.log("  yarn subscriptions:start     start collecting renewals on a schedule (Ctrl-C to stop)");
+    return 0;
+  } finally {
+    close();
+  }
+}
+
+main()
+  .then((code) => process.exit(code))
+  .catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });

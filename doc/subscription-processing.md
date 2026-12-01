@@ -10,30 +10,24 @@ SDK (1.x) to sign each call with the merchant's secret seed on the server, and p
 service's subscriptions one batch per transaction. Nothing goes through the Pi Browser, so it can run
 unattended.
 
-> Subscriptions are available on Pi Testnet only for now. The job needs Node.js 20 or later.
+> Subscriptions are available on Pi Testnet only for now. The job needs Node.js 22 or later.
 
 ## Quick start
 
-1. In `backend/.env`, set your merchant wallet's secret seed and your service id:
+From the `backend` folder:
 
-   ```shell
-   PI_MERCHANT_SECRET=S...
-   PI_SUBSCRIPTION_SERVICE_ID=<your service id>
-   ```
+```shell
+yarn install
 
-2. Build the backend, then run the job:
+yarn subscriptions:setup      # 1. once: enter your merchant secret seed and service id
+yarn subscriptions:preview    # 2. see what would be charged (spends nothing)
+yarn subscriptions:start      # 3. start the job: runs now, then every 60 minutes, until Ctrl-C
+```
 
-   ```shell
-   cd backend
-   yarn install && yarn build
-
-   yarn process-subscriptions --simulate   # preview: shows what would be charged, spends nothing
-   yarn process-subscriptions              # collect the renewals that are due, once
-   yarn process-subscriptions --every 5    # keep collecting, every 5 minutes, until Ctrl-C
-   ```
-
-`--every` is the easiest way to try the job or keep it running in a terminal. On a server, schedule it
-instead (see [Schedule it](#schedule-it)).
+`setup` checks on Pi Testnet that the wallet owns the service, then saves both values to `backend/.env`.
+`yarn subscriptions:run` runs the job once and exits. A one-page overview of the job is in
+[`backend/src/jobs/README.md`](../backend/src/jobs/README.md). On a server, schedule it instead (see
+[Schedule it](#schedule-it)).
 
 ## Configuration
 
@@ -44,8 +38,9 @@ service and wallet.
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | yes | Secret seed (starts with `S`) of the wallet that owns the service. |
 | `PI_SUBSCRIPTION_SERVICE_ID` | yes | Your service's id on the Subscription contract. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | How often `yarn subscriptions:start` runs the job, in minutes. Default `60`. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
-| `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. The `--simulate` flag does the same for one command. |
+| `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. |
 | `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 */12 * * *` (every 12 hours). |
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
@@ -55,16 +50,16 @@ The merchant wallet pays the transaction fees (about 0.01–0.02 Pi per batch on
 
 ## Run it once
 
-Try it with `--simulate` first. It shows what each batch would do without sending anything:
+Preview first. It shows what each batch would do without sending anything:
 
 ```shell
 cd backend
-yarn install && yarn build
-yarn process-subscriptions --simulate
+yarn subscriptions:preview   # preview, spends nothing
+yarn subscriptions:run       # collect the renewals that are due, once
 ```
 
-The job reads `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID` from `backend/.env` (see
-`backend/.env.example`) or from the environment. Drop `--simulate` to collect the renewals for real.
+The job reads `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID` from `backend/.env` (`yarn
+subscriptions:setup` saves them there) or from the environment.
 
 The output has one line per batch, then a summary:
 

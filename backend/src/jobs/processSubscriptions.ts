@@ -2,86 +2,28 @@
 //
 // Renewals don't happen on their own: the merchant (the wallet that owns the service) has to call the
 // contract's `process` at least once per billing period. This script does that from the server with
-// pi-backend's SmartContract.Subscription.process, one batch of subscriptions per transaction, so it can
-// run from cron. See doc/subscription-processing.md.
+// pi-backend's SmartContract.Subscription.process, one batch of subscriptions per transaction.
+// See README.md in this folder, and doc/subscription-processing.md for the details.
 //
-// Configuration comes from the environment only (a .env file works in development):
-//   PI_MERCHANT_SECRET                 required: secret seed (S...) of the wallet that owns the service
-//   PI_SUBSCRIPTION_SERVICE_ID         required: the service's id on the Subscription contract
-//   SUBSCRIPTION_PROCESS_BATCH_SIZE    optional: subscriptions per transaction (default 20)
-//   SUBSCRIPTION_PROCESS_MODE          optional: "submit" (default) sends transactions,
-//                                      "simulate" only previews each batch and spends nothing
+// Usage (from backend/):
+//   yarn subscriptions:setup      save your merchant secret and service id (once)
+//   yarn subscriptions:preview    run once as a preview: spends nothing
+//   yarn subscriptions:run        run once
+//   yarn subscriptions:start      keep running, every SUBSCRIPTION_PROCESS_EVERY_MINUTES (default 60), until Ctrl-C
 //
-// Usage (from backend/, after `yarn build`):
-//   yarn process-subscriptions               run once
-//   yarn process-subscriptions --simulate    run once as a preview: spends nothing
-//   yarn process-subscriptions --every 5     keep running, every 5 minutes, until Ctrl-C (no cron needed)
+// Flags, if you run the built file directly (node build/jobs/processSubscriptions.js):
+//   --simulate      preview only
+//   --start         keep running at the configured interval
+//   --every <min>   keep running every <min> minutes
 //
-// Run once, it exits with status 0 when every batch ran, 1 otherwise, so cron (or whatever runs it) can
-// alert on failures.
+// Settings: see subscriptionSettings.ts. Run once, it exits with status 0 when every batch ran, 1 otherwise,
+// so cron (or whatever runs it) can alert on failures.
 
 import { parseArgs } from "util";
-import dotenv from "dotenv";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
+import { readSettings, Settings } from "./subscriptionSettings";
 
-dotenv.config();
-
-const DEFAULT_BATCH_SIZE = 20;
-
-type Mode = "submit" | "simulate";
-
-type Config = {
-  merchantSecret: string;
-  serviceId: string;
-  batchSize: number;
-  mode: Mode;
-};
-
-type Options = {
-  simulate: boolean;
-  everyMinutes: number | null;
-};
-
-function readOptions(): Options {
-  const { values } = parseArgs({
-    options: {
-      simulate: { type: "boolean", default: false },
-      every: { type: "string" },
-    },
-  });
-  if (values.every === undefined) return { simulate: !!values.simulate, everyMinutes: null };
-
-  const everyMinutes = Number(values.every);
-  if (!Number.isFinite(everyMinutes) || everyMinutes <= 0) {
-    throw new Error(`--every takes a number of minutes greater than 0, got "${values.every}".`);
-  }
-  return { simulate: !!values.simulate, everyMinutes };
-}
-
-function readConfig(options: Options): Config {
-  const merchantSecret = (process.env.PI_MERCHANT_SECRET || "").trim();
-  const serviceId = (process.env.PI_SUBSCRIPTION_SERVICE_ID || "").trim();
-  const batchSizeText = (process.env.SUBSCRIPTION_PROCESS_BATCH_SIZE || "").trim();
-  const modeText = options.simulate ? "simulate" : (process.env.SUBSCRIPTION_PROCESS_MODE || "submit").trim();
-
-  const missing: string[] = [];
-  if (!merchantSecret) missing.push("PI_MERCHANT_SECRET");
-  if (!serviceId) missing.push("PI_SUBSCRIPTION_SERVICE_ID");
-  if (missing.length > 0) {
-    throw new Error(`Missing environment variable(s): ${missing.join(", ")}. See doc/subscription-processing.md.`);
-  }
-
-  const batchSize = batchSizeText ? Number(batchSizeText) : DEFAULT_BATCH_SIZE;
-  if (!Number.isInteger(batchSize) || batchSize < 1) {
-    throw new Error(`SUBSCRIPTION_PROCESS_BATCH_SIZE must be a positive integer, got "${batchSizeText}".`);
-  }
-
-  if (modeText !== "submit" && modeText !== "simulate") {
-    throw new Error(`SUBSCRIPTION_PROCESS_MODE must be "submit" or "simulate", got "${modeText}".`);
-  }
-
-  return { merchantSecret, serviceId, batchSize, mode: modeText };
-}
+type Totals = { charged: number; failed: number; skipped: number };
 
 function describeError(err: unknown): string {
   if (err instanceof PiSubscriptionError) {
@@ -94,8 +36,8 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-async function run(config: Config): Promise<boolean> {
-  const { merchantSecret, serviceId, batchSize, mode } = config;
+async function run(settings: Settings): Promise<boolean> {
+  const { merchantSecret, serviceId, batchSize, mode } = settings;
   const started = Date.now();
   log(`Processing service ${serviceId} (mode ${mode}, batch size ${batchSize})`);
 
@@ -109,7 +51,7 @@ async function run(config: Config): Promise<boolean> {
     return true;
   }
 
-  const totals = { charged: 0, failed: 0, skipped: 0 };
+  const totals: Totals = { charged: 0, failed: 0, skipped: 0 };
   let failedBatches = 0;
 
   for (let offset = 0; offset < total; offset += batchSize) {
@@ -154,7 +96,7 @@ async function run(config: Config): Promise<boolean> {
   return failedBatches === 0;
 }
 
-function add(totals: { charged: number; failed: number; skipped: number }, result: { charged: number; failed: number; skipped: number }) {
+function add(totals: Totals, result: Totals) {
   totals.charged += result.charged;
   totals.failed += result.failed;
   totals.skipped += result.skipped;
@@ -169,21 +111,28 @@ function sleep(ms: number) {
 }
 
 async function main(): Promise<number> {
-  // Bad flags or settings stop the job right away, even with --every.
-  const options = readOptions();
-  const config = readConfig(options);
+  const { values } = parseArgs({
+    options: {
+      simulate: { type: "boolean", default: false },
+      start: { type: "boolean", default: false },
+      every: { type: "string" },
+    },
+  });
+  // Bad flags or settings stop the job right away, even when it's meant to keep running.
+  const settings = readSettings({ simulate: values.simulate, everyMinutes: values.every });
+  const keepRunning = values.start || values.every !== undefined;
 
-  if (options.everyMinutes === null) return (await run(config)) ? 0 : 1;
+  if (!keepRunning) return (await run(settings)) ? 0 : 1;
 
   // One run at a time: the next run starts `everyMinutes` after the previous one ends, so runs never overlap.
-  log(`Running every ${options.everyMinutes} minute(s). Press Ctrl-C to stop.`);
+  log(`Running every ${settings.everyMinutes} minute(s). Press Ctrl-C to stop.`);
   for (;;) {
     try {
-      await run(config);
+      await run(settings);
     } catch (err) {
       log(`FAILED: ${describeError(err)}`);
     }
-    await sleep(options.everyMinutes * 60 * 1000);
+    await sleep(settings.everyMinutes * 60 * 1000);
   }
 }
 

@@ -1,0 +1,84 @@
+# Subscription processing job
+
+## What it's for
+
+Pi subscriptions run on the on-chain Subscription contract, and **renewals don't happen on their own**.
+Someone has to call the contract's `process` to collect each payment that is due, at least once per billing
+period. If nobody does, subscribers aren't charged, and once a renewal is more than one period late the
+contract turns that subscription's auto-renew off.
+
+This job is that "someone". It runs on your server, signs with your merchant wallet (the wallet that owns
+the subscription service), and collects every renewal that is due. Nothing goes through the Pi Browser.
+
+## How to run it
+
+From the `backend` folder:
+
+```shell
+yarn install
+
+yarn subscriptions:setup      # 1. once: enter your merchant secret seed and service id
+yarn subscriptions:preview    # 2. see what would be charged (spends nothing)
+yarn subscriptions:start      # 3. start the job: runs now, then every 60 minutes, until Ctrl-C
+```
+
+That's all. `setup` checks on Pi Testnet that the wallet owns the service before saving anything, and saves
+to `backend/.env` (never committed). Each command builds the code first, so there's no separate build step.
+
+Other commands:
+
+| Command | What it does |
+| --- | --- |
+| `yarn subscriptions:run` | Run once and exit (exit code 0 = every batch ran, 1 = something failed). |
+| `yarn subscriptions:setup` | Run again any time to change the wallet or service. |
+
+## What you'll see
+
+```text
+[...] [process-subscriptions] Processing service 520 (mode submit, batch size 20)
+[...] [process-subscriptions] [0, 5) charged 5, failed 0, skipped 0 (txid 48f918c3..., ledger 27980714)
+[...] [process-subscriptions] Done in 5.9s: charged 5, failed 0, skipped 0 of 5 subscription(s); 0 batch(es) failed.
+```
+
+- **charged:** renewals collected.
+- **failed:** couldn't charge (low balance, used-up allowance, or more than one period late). The contract
+  turned that subscription's auto-renew off.
+- **skipped:** not due yet, or not auto-renewing.
+
+Running it more often than needed is safe: the contract only charges what is due, so nobody is charged twice.
+
+## Settings
+
+You only need the two that `setup` asks for. Everything else has a default; change it in `backend/.env`
+only if you need to. All of them are in [`subscriptionSettings.ts`](./subscriptionSettings.ts).
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `PI_MERCHANT_SECRET` | required | Secret seed (starts with `S`) of the wallet that owns the service. **Keep it secret.** |
+| `PI_SUBSCRIPTION_SERVICE_ID` | required | Your service's id. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | How often `subscriptions:start` runs. Keep it shorter than your billing period. |
+| `SUBSCRIPTION_PROCESS_BATCH_SIZE` | `20` | Subscriptions per transaction. |
+| `SUBSCRIPTION_PROCESS_MODE` | `submit` | `simulate` previews only and spends nothing. |
+| `SUBSCRIPTION_PROCESS_CRON` | `0 */12 * * *` | Docker deployment only: when the job runs (cron syntax). |
+
+**Costs:** the merchant wallet pays each transaction's fee (about 0.01–0.02 Pi per batch on Pi Testnet),
+even when nothing is due, so keep it funded and don't run the job much more often than you need.
+
+## On a server
+
+- **Docker deployment:** when `setup` asks "Also save them for the Docker deployment?", answer `y`, then
+  run `docker-compose up -d --build backend` from the repository root. The backend container then runs the
+  job on `SUBSCRIPTION_PROCESS_CRON` by itself. Logs: `docker-compose logs backend`.
+- **Without Docker:** keep `yarn subscriptions:start` running (for example with `pm2 start "yarn
+  subscriptions:start"`), or add `yarn process-subscriptions` to your crontab.
+
+Details, including a crontab line and the warning about A2U payments from the same wallet:
+[doc/subscription-processing.md](../../../doc/subscription-processing.md).
+
+## Files
+
+| File | What's in it |
+| --- | --- |
+| [`processSubscriptions.ts`](./processSubscriptions.ts) | The job: pages through the service's subscriptions and calls `process`, one batch per transaction. |
+| [`subscriptionSettings.ts`](./subscriptionSettings.ts) | Every setting and its default, in one place. |
+| [`setupSubscriptionProcessing.ts`](./setupSubscriptionProcessing.ts) | `yarn subscriptions:setup`: asks for the two required settings, checks them, saves them. |

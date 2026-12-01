@@ -9,7 +9,11 @@
   "scripts": {
     "build": "tsc",
     "start": "NODE_ENV=development ts-node-dev ./src/index.ts",
-    "process-subscriptions": "node ./build/jobs/processSubscriptions.js"
+    "process-subscriptions": "node ./build/jobs/processSubscriptions.js",
+    "subscriptions:setup": "tsc && node ./build/jobs/setupSubscriptionProcessing.js",
+    "subscriptions:preview": "tsc && node ./build/jobs/processSubscriptions.js --simulate",
+    "subscriptions:run": "tsc && node ./build/jobs/processSubscriptions.js",
+    "subscriptions:start": "tsc && node ./build/jobs/processSubscriptions.js --start"
   },
   "dependencies": {
     "axios": "^1.7.9",
