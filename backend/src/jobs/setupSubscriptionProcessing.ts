@@ -26,9 +26,17 @@ function createPrompter() {
     else if (s.startsWith(rl.getPrompt())) write(rl.getPrompt());
   };
 
+  // With piped answers, readline closes as soon as the input ends, while lines are still waiting to be read.
+  let closed = false;
+  rl.on("close", () => (closed = true));
+
   async function ask(question: string, hidden = false): Promise<string> {
-    rl.setPrompt(question);
-    rl.prompt();
+    if (closed) {
+      process.stdout.write(question);
+    } else {
+      rl.setPrompt(question);
+      rl.prompt();
+    }
     muted = hidden;
     const { value, done } = await lines.next();
     muted = false;
