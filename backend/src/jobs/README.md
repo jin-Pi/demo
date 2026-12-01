@@ -60,7 +60,7 @@ only if you need to. All of them are in [`subscriptionSettings.ts`](./subscripti
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | required | Secret seed (starts with `S`) of the wallet that owns the service. **Keep it secret.** |
 | `PI_SUBSCRIPTION_SERVICE_ID` | required | Your service's id. |
-| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | How often `subscriptions:start` runs (at most 35791, about 24 days). Keep it shorter than your billing period. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | How often `subscriptions:start` runs, in whole minutes from 1 to 35791 (about 24 days). Keep it shorter than your billing period. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | `20` | Subscriptions per transaction. |
 | `SUBSCRIPTION_PROCESS_MODE` | `submit` | `simulate` previews only and spends nothing. |
 | `SUBSCRIPTION_PROCESS_CRON` | `0 * * * *` | Docker deployment only: when the job runs (cron syntax), every hour by default. |

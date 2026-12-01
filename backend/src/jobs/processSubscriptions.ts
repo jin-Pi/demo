@@ -21,7 +21,7 @@
 
 import { parseArgs } from "util";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
-import { readSettings, Settings } from "./subscriptionSettings";
+import { readEveryMinutes, readSettings, Settings } from "./subscriptionSettings";
 
 type Totals = { charged: number; failed: number; skipped: number };
 
@@ -51,8 +51,7 @@ function onFailure(err: unknown): "stop" | "retry" | "skip" {
   if (!(err instanceof PiSubscriptionError)) return "skip";
   switch (err.code) {
     case "transaction_not_confirmed":
-      // pi-backend may append a note about its own retry to the detail.
-      return err.detail?.startsWith("NOT_FOUND") ? "retry" : "stop";
+      return err.detail === "NOT_FOUND" ? "retry" : "stop";
     case "unexpected_response":
       return err.txid ? "stop" : "skip";
     case "transaction_failed":
@@ -70,9 +69,7 @@ async function run(settings: Settings): Promise<boolean> {
   log(`Processing service ${serviceId} (mode ${mode}, batch size ${batchSize})`);
 
   // A free preview of the first batch tells us how many subscriptions there are to page through.
-  const preview = await SmartContract.Subscription.process(merchantSecret, serviceId, 0, batchSize, {
-    mode: "simulate",
-  });
+  const preview = await previewFirstBatch(settings);
   const total = preview.total;
   if (total === 0) {
     log("The service has no subscriptions. Nothing to do.");
@@ -126,15 +123,26 @@ async function run(settings: Settings): Promise<boolean> {
   return failedBatches === 0;
 }
 
+function simulateBatch({ merchantSecret, serviceId, batchSize }: Settings, offset: number) {
+  return SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, { mode: "simulate" });
+}
+
+// The preview sends nothing, so after a failed RPC request it's simply tried once more.
+async function previewFirstBatch(settings: Settings) {
+  try {
+    return await simulateBatch(settings, 0);
+  } catch (err) {
+    if (!(err instanceof PiSubscriptionError && err.code === "rpc_error")) throw err;
+    log(`Preview FAILED: ${describeError(err)}. Retrying in ${RETRY_DELAY_MS / 1000}s...`);
+    await sleep(RETRY_DELAY_MS);
+    return simulateBatch(settings, 0);
+  }
+}
+
 // Runs one batch (a preview in simulate mode) and logs what it did.
 async function processBatch(settings: Settings, offset: number, range: string): Promise<Totals> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;
-  if (mode === "simulate") {
-    const result = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, {
-      mode: "simulate",
-    });
-    return logBatch(range, mode, result);
-  }
+  if (mode === "simulate") return logBatch(range, mode, await simulateBatch(settings, offset));
   const { txid, ledger, result } = await SmartContract.Subscription.process(
     merchantSecret,
     serviceId,
@@ -176,20 +184,21 @@ async function main(): Promise<number> {
     },
   });
   // Bad flags or settings stop the job right away, even when it's meant to keep running.
-  const settings = readSettings({ simulate: values.simulate, everyMinutes: values.every });
+  const settings = readSettings(values.simulate);
   const keepRunning = values.start || values.every !== undefined;
 
   if (!keepRunning) return (await run(settings)) ? 0 : 1;
+  const everyMinutes = readEveryMinutes(values.every);
 
   // One run at a time: the next run starts `everyMinutes` after the previous one ends, so runs never overlap.
-  log(`Running every ${settings.everyMinutes} minute(s). Press Ctrl-C to stop.`);
+  log(`Running every ${everyMinutes} minute(s). Press Ctrl-C to stop.`);
   for (;;) {
     try {
       await run(settings);
     } catch (err) {
       log(`FAILED: ${describeError(err)}`);
     }
-    await sleep(settings.everyMinutes * 60 * 1000);
+    await sleep(everyMinutes * 60 * 1000);
   }
 }
 

@@ -9,10 +9,11 @@ const apps = [{
 }];
 
 // Scheduled job that collects due subscription renewals (see doc/subscription-processing.md).
-// It is only scheduled once PI_SUBSCRIPTION_SERVICE_ID is set, so the app runs as before without it.
+// It is only scheduled once PI_SUBSCRIPTION_SERVICE_ID and PI_MERCHANT_SECRET are both set, so the app runs as
+// before without them.
 // PM2 runs it once when the container starts, then on the cron schedule. `autorestart: false` keeps PM2
 // from restarting it each time it exits.
-if (process.env.PI_SUBSCRIPTION_SERVICE_ID) {
+if (process.env.PI_SUBSCRIPTION_SERVICE_ID && process.env.PI_MERCHANT_SECRET) {
   apps.push({
     name: "process-subscriptions",
     script: "/usr/src/app/build/jobs/processSubscriptions.js",

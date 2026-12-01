@@ -13,7 +13,8 @@ const DOCKER_ENV = path.resolve(__dirname, "../../../.env");
 
 // Reads answers one line at a time. Works when typing and when the answers are piped in.
 function createPrompter() {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  // No history, so the hidden secret can't be brought back with the Up arrow at the next question.
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, historySize: 0 });
   const lines = rl[Symbol.asyncIterator]();
   // Hide what's typed for the secret: it never appears on screen. The question is readline's prompt, so it stays
   // on screen when readline redraws the line (for example after Backspace).

@@ -38,7 +38,7 @@ service and wallet.
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | yes | Secret seed (starts with `S`) of the wallet that owns the service. |
 | `PI_SUBSCRIPTION_SERVICE_ID` | yes | Your service's id on the Subscription contract. |
-| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | How often `yarn subscriptions:start` runs the job, in minutes (at most 35791, about 24 days). Default `60`. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | How often `yarn subscriptions:start` runs the job, a whole number of minutes from 1 to 35791 (about 24 days). Default `60`. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
 | `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. |
 | `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 * * * *` (every hour). |
@@ -108,8 +108,8 @@ SUBSCRIPTION_PROCESS_CRON=0 * * * *
 ```
 
 Then rebuild and restart the backend: `docker-compose up -d --build backend`. The job runs once when the
-container starts, then on the schedule. It isn't scheduled at all while `PI_SUBSCRIPTION_SERVICE_ID` is
-empty. Read its output with `docker-compose logs backend`.
+container starts, then on the schedule. It isn't scheduled at all while `PI_SUBSCRIPTION_SERVICE_ID` or
+`PI_MERCHANT_SECRET` is empty. Read its output with `docker-compose logs backend`.
 
 Pick a schedule that runs at least once per billing period of your service. If a run is still going when
 the next one is due, PM2 stops it and starts a new one. That's safe (the next run charges whatever is
