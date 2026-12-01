@@ -48,7 +48,7 @@ Other commands:
 Running it more often than needed is safe: the contract only charges what is due, so nobody is charged twice.
 
 If a batch fails in a way that can't have charged anyone (the transaction failed, was refused, or expired without
-landing), the job retries it once after 5 seconds. If the outcome is unknown (the transaction may have landed), it
+landing, or an RPC request failed before sending), the job retries it once after 5 seconds. If the outcome is unknown (the transaction may have landed), it
 stops that run and logs the txid; the next run collects whatever is still due.
 
 ## Settings

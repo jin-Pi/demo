@@ -15,16 +15,19 @@ const DOCKER_ENV = path.resolve(__dirname, "../../../.env");
 function createPrompter() {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const lines = rl[Symbol.asyncIterator]();
-  // Hide what's typed for the secret: it never appears on screen.
+  // Hide what's typed for the secret: it never appears on screen. The question is readline's prompt, so it stays
+  // on screen when readline redraws the line (for example after Backspace).
   let muted = false;
   const internal = rl as unknown as { _writeToOutput: (s: string) => void };
   const write = internal._writeToOutput.bind(rl);
   internal._writeToOutput = (s: string) => {
     if (!muted) write(s);
+    else if (s.startsWith(rl.getPrompt())) write(rl.getPrompt());
   };
 
   async function ask(question: string, hidden = false): Promise<string> {
-    process.stdout.write(question);
+    rl.setPrompt(question);
+    rl.prompt();
     muted = hidden;
     const { value, done } = await lines.next();
     muted = false;
@@ -45,7 +48,9 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
   for (const key of Object.keys(values)) {
     const line = `${key}=${values[key]}`;
     const pattern = new RegExp(`^${key}=.*$`, "m");
-    text = pattern.test(text) ? text.replace(pattern, line) : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`;
+    text = pattern.test(text)
+      ? text.replace(pattern, line)
+      : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`;
   }
   fs.writeFileSync(file, text, { mode: 0o600 });
   // The mode above only applies to a new file: an existing .env keeps its permissions unless they're set.
@@ -79,10 +84,14 @@ async function main(): Promise<number> {
     console.log(`Saved to ${path.relative(process.cwd(), BACKEND_ENV)}.`);
 
     // No answer counts as "no": the settings are already saved to backend/.env at this point.
-    const docker = (await ask("Also save them for the Docker deployment (root .env)? [y/N] ").catch(() => "")).toLowerCase();
+    const docker = (
+      await ask("Also save them for the Docker deployment (root .env)? [y/N] ").catch(() => "")
+    ).toLowerCase();
     if (docker === "y" || docker === "yes") {
       saveToEnvFile(DOCKER_ENV, values);
-      console.log(`Saved to ${path.relative(process.cwd(), DOCKER_ENV)}. Restart with: docker-compose up -d --build backend`);
+      console.log(
+        `Saved to ${path.relative(process.cwd(), DOCKER_ENV)}. Restart with: docker-compose up -d --build backend`,
+      );
     }
 
     console.log("\nNext:");

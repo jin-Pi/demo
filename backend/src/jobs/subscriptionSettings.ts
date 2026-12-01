@@ -54,7 +54,11 @@ export function readSettings(overrides: Overrides = {}): Settings {
     throw new Error(`Missing ${missing.join(" and ")}. Run \`yarn subscriptions:setup\` to set them.`);
   }
 
-  const batchSize = positiveNumber("SUBSCRIPTION_PROCESS_BATCH_SIZE", env("SUBSCRIPTION_PROCESS_BATCH_SIZE"), DEFAULTS.batchSize);
+  const batchSize = positiveNumber(
+    "SUBSCRIPTION_PROCESS_BATCH_SIZE",
+    env("SUBSCRIPTION_PROCESS_BATCH_SIZE"),
+    DEFAULTS.batchSize,
+  );
   if (!Number.isInteger(batchSize)) {
     throw new Error(`SUBSCRIPTION_PROCESS_BATCH_SIZE must be a whole number, got "${batchSize}".`);
   }
@@ -62,7 +66,11 @@ export function readSettings(overrides: Overrides = {}): Settings {
   const everyMinutes =
     overrides.everyMinutes !== undefined
       ? positiveNumber("--every", overrides.everyMinutes, DEFAULTS.everyMinutes)
-      : positiveNumber("SUBSCRIPTION_PROCESS_EVERY_MINUTES", env("SUBSCRIPTION_PROCESS_EVERY_MINUTES"), DEFAULTS.everyMinutes);
+      : positiveNumber(
+          "SUBSCRIPTION_PROCESS_EVERY_MINUTES",
+          env("SUBSCRIPTION_PROCESS_EVERY_MINUTES"),
+          DEFAULTS.everyMinutes,
+        );
   if (everyMinutes > MAX_EVERY_MINUTES) {
     throw new Error(
       `The interval can be at most ${MAX_EVERY_MINUTES} minutes (about 24 days), got ${everyMinutes}. ` +

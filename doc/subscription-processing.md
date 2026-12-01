@@ -86,7 +86,9 @@ When a batch fails, what the job does depends on whether the transaction could h
 - **It may have landed** (`transaction_not_confirmed` otherwise, or `unexpected_response` with a `txid`). The job
   stops that run and logs the txid. The next run collects whatever is still due, and the contract never charges a
   renewal twice, so there's nothing to do unless it keeps happening.
-- **It was never sent** (for example an RPC error before sending): the job moves on to the next batch.
+- **It was never sent.** After an RPC error (`rpc_error`, e.g. a timeout), the job retries once after 5 seconds,
+  like above. After anything else (for example the contract refusing the call in simulation), it moves on to the
+  next batch.
 
 Running the job again is otherwise safe, because the contract only charges subscriptions that are due.
 

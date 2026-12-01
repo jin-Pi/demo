@@ -40,34 +40,28 @@ function describeError(err: unknown): string {
 const BATCH_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 5000;
 
-// A transaction pi-backend gave up on after its validity window had passed, still not found: it can no longer be
-// included, so it didn't run (typically another transaction from the same wallet took its sequence number).
-function expiredUnseen(err: unknown): boolean {
-  return err instanceof PiSubscriptionError && err.code === "transaction_not_confirmed" && err.detail === "NOT_FOUND";
-}
-
-// Errors after which the transaction may have landed (it was sent, but the outcome is unknown, or the result
-// couldn't be read). The job stops rather than send it again; the next run collects whatever is still due.
-function mayHaveLanded(err: unknown): boolean {
-  return (
-    err instanceof PiSubscriptionError &&
-    !!err.txid &&
-    !expiredUnseen(err) &&
-    (err.code === "transaction_not_confirmed" || err.code === "unexpected_response")
-  );
-}
-
-// Errors after which the transaction definitely didn't land, so sending the batch again is safe:
-// - transaction_failed: included but failed, which changes nothing but the fee (pi-backend already retries the
-//   usual cause, a subscription falling due mid-call, once itself);
-// - transaction_rejected: the RPC server refused it (e.g. TRY_AGAIN_LATER, or txBadSeq when another transaction
-//   from the same wallet took the sequence number);
-// - transaction_not_confirmed with detail NOT_FOUND: never included, and its validity window is over.
-function safeToRetry(err: unknown): boolean {
-  return (
-    expiredUnseen(err) ||
-    (err instanceof PiSubscriptionError && (err.code === "transaction_failed" || err.code === "transaction_rejected"))
-  );
+// What to do when a batch fails, by whether its transaction could have landed:
+// - "stop": it was sent and may have landed (the outcome is unknown, or the result couldn't be read). Send nothing
+//   more this run; the next run collects whatever is still due, and the contract never charges a renewal twice.
+// - "retry": it definitely didn't land (included but failed, refused by the RPC server, or expired without being
+//   included: NOT_FOUND), or an RPC request failed before anything was sent. At most a fee was spent, so try again.
+//   (pi-backend already retries the usual on-chain failure, a subscription falling due mid-call, once itself.)
+// - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch.
+function onFailure(err: unknown): "stop" | "retry" | "skip" {
+  if (!(err instanceof PiSubscriptionError)) return "skip";
+  switch (err.code) {
+    case "transaction_not_confirmed":
+      // pi-backend may append a note about its own retry to the detail.
+      return err.detail?.startsWith("NOT_FOUND") ? "retry" : "stop";
+    case "unexpected_response":
+      return err.txid ? "stop" : "skip";
+    case "transaction_failed":
+    case "transaction_rejected":
+    case "rpc_error":
+      return "retry";
+    default:
+      return "skip";
+  }
 }
 
 async function run(settings: Settings): Promise<boolean> {
@@ -93,47 +87,30 @@ async function run(settings: Settings): Promise<boolean> {
     let outcome: "done" | "failed" | "stop" = "failed";
     for (let attempt = 1; attempt <= BATCH_ATTEMPTS; attempt += 1) {
       try {
-        if (mode === "simulate") {
-          // The first batch was already simulated for the preview above.
-          const result =
-            offset === 0
-              ? preview
-              : await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, {
-                  mode: "simulate",
-                });
-          log(`${range} would charge ${result.charged}, fail ${result.failed}, skip ${result.skipped}`);
-          add(totals, result);
-        } else {
-          const { txid, ledger, result } = await SmartContract.Subscription.process(
-            merchantSecret,
-            serviceId,
-            offset,
-            batchSize,
-          );
-          log(`${range} charged ${result.charged}, failed ${result.failed}, skipped ${result.skipped} (txid ${txid}, ledger ${ledger})`);
-          add(totals, result);
-        }
+        // In simulate mode, the first batch was already simulated for the preview above.
+        add(
+          totals,
+          mode === "simulate" && offset === 0
+            ? logBatch(range, mode, preview)
+            : await processBatch(settings, offset, range),
+        );
         outcome = "done";
         break;
       } catch (err) {
         log(`${range} FAILED: ${describeError(err)}`);
-        if (mayHaveLanded(err)) {
-          // The transaction may already have landed: don't send it again now. The next run collects whatever is
-          // still due (the contract never charges a renewal twice), so nothing needs doing unless it keeps happening.
+        const next = onFailure(err);
+        if (next === "stop") {
           log(
             "Stopping this run: the transaction above may have landed (look up its txid if you need to know). " +
               "The next run collects whatever is still due.",
           );
           outcome = "stop";
-          break;
-        }
-        if (attempt < BATCH_ATTEMPTS && safeToRetry(err)) {
-          // It definitely didn't land (and changed nothing but the fee), so sending it again is safe.
+        } else if (next === "retry" && attempt < BATCH_ATTEMPTS) {
           log(`${range} retrying in ${RETRY_DELAY_MS / 1000}s...`);
           await sleep(RETRY_DELAY_MS);
           continue;
         }
-        break; // Not sent, or still failing: move on to the next batch.
+        break;
       }
     }
     if (outcome !== "done") failedBatches += 1;
@@ -147,6 +124,33 @@ async function run(settings: Settings): Promise<boolean> {
       `of ${total} subscription(s); ${failedBatches} batch(es) failed.`,
   );
   return failedBatches === 0;
+}
+
+// Runs one batch (a preview in simulate mode) and logs what it did.
+async function processBatch(settings: Settings, offset: number, range: string): Promise<Totals> {
+  const { merchantSecret, serviceId, batchSize, mode } = settings;
+  if (mode === "simulate") {
+    const result = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, {
+      mode: "simulate",
+    });
+    return logBatch(range, mode, result);
+  }
+  const { txid, ledger, result } = await SmartContract.Subscription.process(
+    merchantSecret,
+    serviceId,
+    offset,
+    batchSize,
+  );
+  return logBatch(range, mode, result, `txid ${txid}, ledger ${ledger}`);
+}
+
+function logBatch(range: string, mode: Settings["mode"], result: Totals, note?: string): Totals {
+  const counts =
+    mode === "simulate"
+      ? `would charge ${result.charged}, fail ${result.failed}, skip ${result.skipped}`
+      : `charged ${result.charged}, failed ${result.failed}, skipped ${result.skipped}`;
+  log(`${range} ${counts}${note ? ` (${note})` : ""}`);
+  return result;
 }
 
 function add(totals: Totals, result: Totals) {
