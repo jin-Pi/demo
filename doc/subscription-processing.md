@@ -10,7 +10,7 @@ SDK (1.x) to sign each call with the merchant's secret seed on the server, and p
 service's subscriptions one batch per transaction. Nothing goes through the Pi Browser, so it can run
 unattended.
 
-> Subscriptions are available on Pi Testnet only for now. The job needs Node.js 22 or later.
+> Subscriptions are available on Pi Testnet only for now. The job needs Node.js 22.12 or later.
 
 ## Quick start
 
@@ -38,10 +38,10 @@ service and wallet.
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | yes | Secret seed (starts with `S`) of the wallet that owns the service. |
 | `PI_SUBSCRIPTION_SERVICE_ID` | yes | Your service's id on the Subscription contract. |
-| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | How often `yarn subscriptions:start` runs the job, in minutes. Default `60`. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | How often `yarn subscriptions:start` runs the job, in minutes (at most 35791, about 24 days). Default `60`. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
 | `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. |
-| `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 */12 * * *` (every 12 hours). |
+| `SUBSCRIPTION_PROCESS_CRON` | no | Docker deployment only: when to run, in cron syntax. Default `0 * * * *` (every hour). |
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
 environment variable or your `.env` file on the server, never in the code, a commit or the frontend.
@@ -78,12 +78,14 @@ The job exits with status `0` when every batch ran and `1` otherwise.
 
 When a batch fails, what the job does depends on whether the transaction could have landed:
 
-- **It definitely didn't land** (`transaction_failed`: included but failed, or `transaction_rejected`: refused
-  by the RPC server). That changes nothing but the fee, so the job waits 5 seconds and tries the batch once
-  more, then moves on. (`pi-backend` already retries the most common cause, a subscription falling due in
-  the seconds between the simulation and the ledger, once by itself.)
-- **It may have landed** (`transaction_not_confirmed`, or `unexpected_response` with a `txid`). The job
-  stops there: look the txid up before running the job again.
+- **It definitely didn't land** (`transaction_failed`: included but failed; `transaction_rejected`: refused by
+  the RPC server; or `transaction_not_confirmed` with detail `NOT_FOUND`: never included, and its validity window
+  is over). That changes nothing but the fee, so the job waits 5 seconds and tries the batch once more, then moves
+  on. (`pi-backend` 1.0.0 already retries the most common cause, a subscription falling due in the seconds between
+  the simulation and the ledger, once by itself.)
+- **It may have landed** (`transaction_not_confirmed` otherwise, or `unexpected_response` with a `txid`). The job
+  stops that run and logs the txid. The next run collects whatever is still due, and the contract never charges a
+  renewal twice, so there's nothing to do unless it keeps happening.
 - **It was never sent** (for example an RPC error before sending): the job moves on to the next batch.
 
 Running the job again is otherwise safe, because the contract only charges subscriptions that are due.
@@ -100,7 +102,7 @@ the `.env` file at the root of the repository:
 PI_MERCHANT_SECRET=S...
 PI_SUBSCRIPTION_SERVICE_ID=<your service id>
 # optional:
-SUBSCRIPTION_PROCESS_CRON=0 */12 * * *
+SUBSCRIPTION_PROCESS_CRON=0 * * * *
 ```
 
 Then rebuild and restart the backend: `docker-compose up -d --build backend`. The job runs once when the
@@ -113,12 +115,15 @@ still due), but keep the interval longer than a run takes.
 
 ### Your own server (crontab)
 
-Without Docker, add the job to your server's crontab (`crontab -e`). This line runs it every 12 hours, at
-midnight and noon, and appends the output to a log file:
+Without Docker, add the job to your server's crontab (`crontab -e`). This line runs it every hour and appends
+the output to a log file in your home folder:
 
 ```crontab
-0 */12 * * * cd /path/to/demo/backend && /usr/bin/env yarn process-subscriptions >> /var/log/process-subscriptions.log 2>&1
+0 * * * * cd /path/to/demo/backend && PATH=/path/to/node/bin:$PATH yarn process-subscriptions >> "$HOME/process-subscriptions.log" 2>&1
 ```
+
+Cron doesn't load your shell's `PATH`, so replace `/path/to/node/bin` with the folder that `dirname "$(which node)"`
+prints (`yarn` must be in it too, or use its full path).
 
 The job reads `backend/.env`, so the variables can live there. Build the backend (`yarn build`) after each
 update so the job runs the current code.

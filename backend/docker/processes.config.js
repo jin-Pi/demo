@@ -18,7 +18,7 @@ if (process.env.PI_SUBSCRIPTION_SERVICE_ID) {
     script: "/usr/src/app/build/jobs/processSubscriptions.js",
     exec_mode: "fork",
     instances: 1,
-    cron_restart: process.env.SUBSCRIPTION_PROCESS_CRON || "0 */12 * * *",
+    cron_restart: process.env.SUBSCRIPTION_PROCESS_CRON || "0 * * * *",
     autorestart: false,
   });
 }

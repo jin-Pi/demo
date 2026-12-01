@@ -40,12 +40,19 @@ function describeError(err: unknown): string {
 const BATCH_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 5000;
 
+// A transaction pi-backend gave up on after its validity window had passed, still not found: it can no longer be
+// included, so it didn't run (typically another transaction from the same wallet took its sequence number).
+function expiredUnseen(err: unknown): boolean {
+  return err instanceof PiSubscriptionError && err.code === "transaction_not_confirmed" && err.detail === "NOT_FOUND";
+}
+
 // Errors after which the transaction may have landed (it was sent, but the outcome is unknown, or the result
-// couldn't be read). Sending it again could repeat it, so the job stops and leaves it to be looked up.
+// couldn't be read). The job stops rather than send it again; the next run collects whatever is still due.
 function mayHaveLanded(err: unknown): boolean {
   return (
     err instanceof PiSubscriptionError &&
     !!err.txid &&
+    !expiredUnseen(err) &&
     (err.code === "transaction_not_confirmed" || err.code === "unexpected_response")
   );
 }
@@ -54,9 +61,13 @@ function mayHaveLanded(err: unknown): boolean {
 // - transaction_failed: included but failed, which changes nothing but the fee (pi-backend already retries the
 //   usual cause, a subscription falling due mid-call, once itself);
 // - transaction_rejected: the RPC server refused it (e.g. TRY_AGAIN_LATER, or txBadSeq when another transaction
-//   from the same wallet took the sequence number).
+//   from the same wallet took the sequence number);
+// - transaction_not_confirmed with detail NOT_FOUND: never included, and its validity window is over.
 function safeToRetry(err: unknown): boolean {
-  return err instanceof PiSubscriptionError && (err.code === "transaction_failed" || err.code === "transaction_rejected");
+  return (
+    expiredUnseen(err) ||
+    (err instanceof PiSubscriptionError && (err.code === "transaction_failed" || err.code === "transaction_rejected"))
+  );
 }
 
 async function run(settings: Settings): Promise<boolean> {
@@ -83,9 +94,13 @@ async function run(settings: Settings): Promise<boolean> {
     for (let attempt = 1; attempt <= BATCH_ATTEMPTS; attempt += 1) {
       try {
         if (mode === "simulate") {
-          const result = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, {
-            mode: "simulate",
-          });
+          // The first batch was already simulated for the preview above.
+          const result =
+            offset === 0
+              ? preview
+              : await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, {
+                  mode: "simulate",
+                });
           log(`${range} would charge ${result.charged}, fail ${result.failed}, skip ${result.skipped}`);
           add(totals, result);
         } else {
@@ -103,9 +118,12 @@ async function run(settings: Settings): Promise<boolean> {
       } catch (err) {
         log(`${range} FAILED: ${describeError(err)}`);
         if (mayHaveLanded(err)) {
-          // The transaction may already have landed: don't send it again blindly. Look the txid up first; the
-          // next scheduled run will pick up anything that is still due.
-          log("Stopping here: check the txid above before running this batch again.");
+          // The transaction may already have landed: don't send it again now. The next run collects whatever is
+          // still due (the contract never charges a renewal twice), so nothing needs doing unless it keeps happening.
+          log(
+            "Stopping this run: the transaction above may have landed (look up its txid if you need to know). " +
+              "The next run collects whatever is still due.",
+          );
           outcome = "stop";
           break;
         }

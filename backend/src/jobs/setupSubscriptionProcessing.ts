@@ -48,6 +48,8 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
     text = pattern.test(text) ? text.replace(pattern, line) : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`;
   }
   fs.writeFileSync(file, text, { mode: 0o600 });
+  // The mode above only applies to a new file: an existing .env keeps its permissions unless they're set.
+  fs.chmodSync(file, 0o600);
 }
 
 async function main(): Promise<number> {

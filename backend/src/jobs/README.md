@@ -47,9 +47,9 @@ Other commands:
 
 Running it more often than needed is safe: the contract only charges what is due, so nobody is charged twice.
 
-If a batch fails in a way that can't have charged anyone (the transaction failed or was refused), the job retries
-it once after 5 seconds. If the outcome is unknown (the transaction may have landed), it stops and logs the txid
-to look up.
+If a batch fails in a way that can't have charged anyone (the transaction failed, was refused, or expired without
+landing), the job retries it once after 5 seconds. If the outcome is unknown (the transaction may have landed), it
+stops that run and logs the txid; the next run collects whatever is still due.
 
 ## Settings
 
@@ -60,10 +60,10 @@ only if you need to. All of them are in [`subscriptionSettings.ts`](./subscripti
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | required | Secret seed (starts with `S`) of the wallet that owns the service. **Keep it secret.** |
 | `PI_SUBSCRIPTION_SERVICE_ID` | required | Your service's id. |
-| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | How often `subscriptions:start` runs. Keep it shorter than your billing period. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | How often `subscriptions:start` runs (at most 35791, about 24 days). Keep it shorter than your billing period. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | `20` | Subscriptions per transaction. |
 | `SUBSCRIPTION_PROCESS_MODE` | `submit` | `simulate` previews only and spends nothing. |
-| `SUBSCRIPTION_PROCESS_CRON` | `0 */12 * * *` | Docker deployment only: when the job runs (cron syntax). |
+| `SUBSCRIPTION_PROCESS_CRON` | `0 * * * *` | Docker deployment only: when the job runs (cron syntax), every hour by default. |
 
 **Costs:** the merchant wallet pays each transaction's fee (about 0.01–0.02 Pi per batch on Pi Testnet),
 even when nothing is due, so keep it funded and don't run the job much more often than you need.
