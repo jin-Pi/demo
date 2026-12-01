@@ -47,6 +47,10 @@ Other commands:
 
 Running it more often than needed is safe: the contract only charges what is due, so nobody is charged twice.
 
+If a batch fails in a way that can't have charged anyone (the transaction failed or was refused), the job retries
+it once after 5 seconds. If the outcome is unknown (the transaction may have landed), it stops and logs the txid
+to look up.
+
 ## Settings
 
 You only need the two that `setup` asks for. Everything else has a default; change it in `backend/.env`

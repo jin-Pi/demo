@@ -36,6 +36,29 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+// A batch that failed in a way that can't have charged anyone is tried this many times in total.
+const BATCH_ATTEMPTS = 2;
+const RETRY_DELAY_MS = 5000;
+
+// Errors after which the transaction may have landed (it was sent, but the outcome is unknown, or the result
+// couldn't be read). Sending it again could repeat it, so the job stops and leaves it to be looked up.
+function mayHaveLanded(err: unknown): boolean {
+  return (
+    err instanceof PiSubscriptionError &&
+    !!err.txid &&
+    (err.code === "transaction_not_confirmed" || err.code === "unexpected_response")
+  );
+}
+
+// Errors after which the transaction definitely didn't land, so sending the batch again is safe:
+// - transaction_failed: included but failed, which changes nothing but the fee (pi-backend already retries the
+//   usual cause, a subscription falling due mid-call, once itself);
+// - transaction_rejected: the RPC server refused it (e.g. TRY_AGAIN_LATER, or txBadSeq when another transaction
+//   from the same wallet took the sequence number).
+function safeToRetry(err: unknown): boolean {
+  return err instanceof PiSubscriptionError && (err.code === "transaction_failed" || err.code === "transaction_rejected");
+}
+
 async function run(settings: Settings): Promise<boolean> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;
   const started = Date.now();
@@ -56,35 +79,47 @@ async function run(settings: Settings): Promise<boolean> {
 
   for (let offset = 0; offset < total; offset += batchSize) {
     const range = `[${offset}, ${Math.min(offset + batchSize, total)})`;
-    try {
-      if (mode === "simulate") {
-        const result = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, {
-          mode: "simulate",
-        });
-        log(`${range} would charge ${result.charged}, fail ${result.failed}, skip ${result.skipped}`);
-        add(totals, result);
-      } else {
-        const { txid, ledger, result } = await SmartContract.Subscription.process(
-          merchantSecret,
-          serviceId,
-          offset,
-          batchSize,
-        );
-        log(`${range} charged ${result.charged}, failed ${result.failed}, skipped ${result.skipped} (txid ${txid}, ledger ${ledger})`);
-        add(totals, result);
-      }
-    } catch (err) {
-      failedBatches += 1;
-      log(`${range} FAILED: ${describeError(err)}`);
-
-      // With a txid the transaction may already have landed: don't send it again blindly. Look the txid up
-      // first; the next scheduled run will pick up anything that is still due.
-      if (err instanceof PiSubscriptionError && err.txid) {
-        log("Stopping here: check the txid above before running this batch again.");
+    let outcome: "done" | "failed" | "stop" = "failed";
+    for (let attempt = 1; attempt <= BATCH_ATTEMPTS; attempt += 1) {
+      try {
+        if (mode === "simulate") {
+          const result = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, {
+            mode: "simulate",
+          });
+          log(`${range} would charge ${result.charged}, fail ${result.failed}, skip ${result.skipped}`);
+          add(totals, result);
+        } else {
+          const { txid, ledger, result } = await SmartContract.Subscription.process(
+            merchantSecret,
+            serviceId,
+            offset,
+            batchSize,
+          );
+          log(`${range} charged ${result.charged}, failed ${result.failed}, skipped ${result.skipped} (txid ${txid}, ledger ${ledger})`);
+          add(totals, result);
+        }
+        outcome = "done";
         break;
+      } catch (err) {
+        log(`${range} FAILED: ${describeError(err)}`);
+        if (mayHaveLanded(err)) {
+          // The transaction may already have landed: don't send it again blindly. Look the txid up first; the
+          // next scheduled run will pick up anything that is still due.
+          log("Stopping here: check the txid above before running this batch again.");
+          outcome = "stop";
+          break;
+        }
+        if (attempt < BATCH_ATTEMPTS && safeToRetry(err)) {
+          // It definitely didn't land (and changed nothing but the fee), so sending it again is safe.
+          log(`${range} retrying in ${RETRY_DELAY_MS / 1000}s...`);
+          await sleep(RETRY_DELAY_MS);
+          continue;
+        }
+        break; // Not sent, or still failing: move on to the next batch.
       }
-      // Otherwise the batch was never sent: keep going with the next one.
     }
+    if (outcome !== "done") failedBatches += 1;
+    if (outcome === "stop") break;
   }
 
   const verb = mode === "simulate" ? "would charge" : "charged";

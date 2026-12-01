@@ -76,10 +76,17 @@ The output has one line per batch, then a summary:
 
 The job exits with status `0` when every batch ran and `1` otherwise.
 
-If a batch fails before it is sent, the job logs it and moves on to the next batch. If the error has a
-`txid`, the transaction may already have landed, so the job stops there: look the txid up before running
-the job again. Running the job again is otherwise safe, because the contract only charges subscriptions
-that are due.
+When a batch fails, what the job does depends on whether the transaction could have landed:
+
+- **It definitely didn't land** (`transaction_failed`: included but failed, or `transaction_rejected`: refused
+  by the RPC server). That changes nothing but the fee, so the job waits 5 seconds and tries the batch once
+  more, then moves on. (`pi-backend` already retries the most common cause, a subscription falling due in
+  the seconds between the simulation and the ledger, once by itself.)
+- **It may have landed** (`transaction_not_confirmed`, or `unexpected_response` with a `txid`). The job
+  stops there: look the txid up before running the job again.
+- **It was never sent** (for example an RPC error before sending): the job moves on to the next batch.
+
+Running the job again is otherwise safe, because the contract only charges subscriptions that are due.
 
 ## Schedule it
 
