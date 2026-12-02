@@ -89,6 +89,13 @@ describe("processSubscriptions: what happens when a batch fails", { concurrency:
     });
   }
 
+  it("logs the first attempt's txid when pi-backend's own retry succeeded, since its fee was paid too", async () => {
+    const r = await job({ 0: ["retried/ok"] });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.count("FAKE submit 0"), 1);
+    assert.match(r.out, /\[0, 20\) charged 1, .*txid tx0-1, ledger 1; pi-backend retried it: first attempt tx0-1-first failed/);
+  });
+
   it("logs the txid of a NOT_FOUND transaction before retrying it", async () => {
     const r = await job({ 0: ["transaction_not_confirmed:NOT_FOUND", "ok"] });
     assert.equal(r.code, 0, r.out);

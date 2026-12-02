@@ -200,13 +200,15 @@ async function processBatch(settings: Settings, offset: number, range: string): 
   }
   inFlight = range;
   try {
-    const { txid, ledger, result } = await SmartContract.Subscription.process(
-      merchantSecret,
-      serviceId,
-      offset,
-      batchSize,
-    );
-    return logBatch(range, mode, result, `txid ${txid}, ledger ${ledger}`);
+    const submitted = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize);
+    const { txid, ledger, result } = submitted;
+    // When pi-backend retried, the first transaction was included and failed: its fee was paid too, so log it.
+    // (Read loosely: not every pi-backend 1.0.0 build declares firstAttempt on the result's type.)
+    const { firstAttempt } = submitted as { firstAttempt?: { txid: string; detail: string } };
+    const retried = firstAttempt
+      ? `; pi-backend retried it: first attempt ${firstAttempt.txid} failed with ${firstAttempt.detail}`
+      : "";
+    return logBatch(range, mode, result, `txid ${txid}, ledger ${ledger}${retried}`);
   } finally {
     inFlight = undefined;
   }

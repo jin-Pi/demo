@@ -2,7 +2,8 @@
 //
 // FAKE_STEPS (JSON) scripts what each submit does, per batch offset: "ok", or an error code with an optional
 // detail after a colon (e.g. "transaction_not_confirmed:NOT_FOUND"). A "retried/" prefix sets firstAttempt, as
-// pi-backend does after its own retry. A missing step fails the test run.
+// pi-backend does after its own retry, on the error or, with "retried/ok", on the result. A missing step fails the
+// test run.
 // FAKE_PREVIEW_STEPS scripts the simulate calls the same way, in call order (default: always "ok"), and
 // FAKE_COUNT_STEPS the simulate calls with limit 0, which the job uses to count the subscriptions.
 // Every batch has one subscription due, except the offsets in FAKE_NOTHING_DUE (JSON array).
@@ -27,6 +28,7 @@ const steps = JSON.parse(process.env.FAKE_STEPS ?? "{}");
 const previewSteps = JSON.parse(process.env.FAKE_PREVIEW_STEPS ?? "[]");
 const countSteps = JSON.parse(process.env.FAKE_COUNT_STEPS ?? "[]");
 const DELAY_MS = Number(process.env.FAKE_DELAY_MS ?? 0);
+const RETRIED = "retried/";
 const delay = () => new Promise((resolve) => setTimeout(resolve, DELAY_MS));
 const calls = {};
 let previews = 0;
@@ -47,15 +49,20 @@ function batch(offset, limit, count) {
 }
 
 // A simulation is never sent, so its errors have no txid.
+const firstAttempt = (offset, attempt) => ({
+  txid: `tx${offset}-${attempt}-first`,
+  detail: "txFailed: invokeHostFunctionTrapped",
+});
+
 function fail(step, offset, attempt, simulated = false) {
-  const retried = step.startsWith("retried/");
-  const [code, ...rest] = step.replace(/^retried\//, "").split(":");
+  const retried = step.startsWith(RETRIED);
+  const [code, ...rest] = step.slice(retried ? RETRIED.length : 0).split(":");
   const detail = rest.length > 0 ? rest.join(":") : undefined;
   const sent = !simulated && !["rpc_error", "simulation_failed"].includes(code);
   throw new PiSubscriptionError(code, {
     detail,
     txid: sent ? `tx${offset}-${attempt}` : undefined,
-    firstAttempt: retried ? { txid: `tx${offset}-${attempt}-first`, detail: "txFailed: invokeHostFunctionTrapped" } : undefined,
+    firstAttempt: retried ? firstAttempt(offset, attempt) : undefined,
   });
 }
 
@@ -83,8 +90,10 @@ const fake = {
         console.log(`FAKE submit ${offset} ${step}`);
         await delay();
         if (step === undefined) throw new Error(`no step scripted for offset ${offset}, attempt ${attempt}`);
+        const result = { txid: `tx${offset}-${attempt}`, ledger: 1, result: batch(offset, limit, total()) };
+        if (step === `${RETRIED}ok`) return { ...result, firstAttempt: firstAttempt(offset, attempt) };
         if (step !== "ok") fail(step, offset, attempt);
-        return { txid: `tx${offset}-${attempt}`, ledger: 1, result: batch(offset, limit, total()) };
+        return result;
       },
     },
   },
