@@ -60,6 +60,45 @@ function createPrompter() {
   return { ask, close: () => rl.close() };
 }
 
+// Scan Compose assignments in order. A quoted value can span lines or end before another assignment
+// on the same line. Never restart inside a statement we could not parse.
+function rewriteComposeEnv(
+  text: string,
+  replace: (match: string, key: string, newline: string) => string,
+  newline: string,
+  unsafeUpdate: () => Error,
+): string {
+  const trivia = new RegExp(String.raw`(?:\p{White_Space}+|#[^\n]*)+`, "uy");
+  const key = String.raw`(?:export[ \t\f\r][ \t\v\f\r\u0085\u00a0]*)?([\p{L}\p{N}_.[\]-]+)`;
+  const space = /(?:[ \t\v\f\u0085\u00a0]|\r(?!\n))*/;
+  const value = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?!["'\t\v\f\r \u0085\u00a0])[^\n]*?(?=\r?\n|$)|(?=\r?\n|$))/;
+  const endOfLine = /[ \t\v\f\u0085\u00a0]*(?:#[^\n]*?(?=\r?\n|$))?(\r?\n|$)/;
+  const assignment = new RegExp(
+    key + space.source + "(?:[=:]" + space.source + value.source + "(?:" + endOfLine.source + ")?|(?=\\r?\\n|$))",
+    "uy",
+  );
+
+  let result = "";
+  for (let offset = 0; offset < text.length;) {
+    trivia.lastIndex = offset;
+    const leading = trivia.exec(text);
+    let indent = "";
+    if (leading) {
+      offset = trivia.lastIndex;
+      if (offset === text.length) return result + leading[0];
+      indent = leading[0].match(/[ \t]*$/)?.[0] ?? "";
+      result += leading[0].slice(0, leading[0].length - indent.length);
+    }
+    assignment.lastIndex = offset;
+    const match = assignment.exec(text);
+    if (!match) throw unsafeUpdate();
+    // Insert a line break if an unquoted replacement would absorb the next assignment.
+    result += replace(indent + match[0], match[1], match[2] ?? newline);
+    offset = assignment.lastIndex;
+  }
+  return result;
+}
+
 // Sets KEY=value in an env file, keeping every other line as it is. A new backend/.env starts from .env.example
 // (the root .env is only ever updated, never created here).
 function saveToEnvFile(file: string, values: Record<string, string>) {
@@ -80,26 +119,25 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
   text = text.slice(bom.length);
   // Recognize dotenv assignments, including quoted multiline values, so a line inside another setting's
   // value is left alone. Rewrite the first assignment for each target key and remove later duplicates.
-  // Compose's names can also have brackets and any Unicode letter or digit (dotenv's are ASCII only).
   const isComposeEnv = file === DOCKER_ENV;
-  const keyPattern = isComposeEnv ? new RegExp("[\\p{L}\\p{N}_.[\\]-]+", "u") : /[\w.-]+/;
+  const keyPattern = /[\w.-]+/;
   const valuePattern = /(?:[ \t]*=[ \t]*|:[ \t]+)(?:"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`|[^#\r\n]*)[ \t]*(?:#[^\r\n]*)?(\r\n|\n|\r|$)/;
   const assignments = new RegExp(`${/^[ \t]*(?:export[ \t]+)?/.source}(${keyPattern.source})${valuePattern.source}`, "gmu");
 
-  // Remove assignments whose names only Compose accepts from the text passed to dotenv,
-  // where their multiline contents could otherwise be mistaken for top-level settings.
-  const parse = (content: string) => dotenv.parse(isComposeEnv
-    ? content.replace(assignments, (match, key: string) => /^[\w.-]+$/.test(key) ? match : "")
-    : content);
-  const before = parse(text);
+  const unsafeUpdate = () => new Error(
+    `Couldn't update ${path.relative(process.cwd(), file)} safely (check its dotenv syntax), so it wasn't ` +
+      "changed. Fix it, or set PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID in it by hand.",
+  );
+  const before = isComposeEnv ? undefined : dotenv.parse(text);
+  const newline = text.match(/\r\n|\n|\r/)?.[0] ?? "\n";
   const remaining = new Map(Object.entries(values));
-  text = text.replace(assignments, (match, key: string, newline: string) => {
+  const replace = (match: string, key: string, ending: string) => {
     if (!Object.prototype.hasOwnProperty.call(values, key)) return match;
     const value = remaining.get(key);
     remaining.delete(key);
-    return value === undefined ? "" : `${key}=${value}${newline}`;
-  });
-  const newline = text.match(/\r\n|\n|\r/)?.[0] ?? "\n";
+    return value === undefined ? "" : `${key}=${value}${ending}`;
+  };
+  text = isComposeEnv ? rewriteComposeEnv(text, replace, newline, unsafeUpdate) : text.replace(assignments, replace);
   for (const key of Object.keys(values)) {
     const value = remaining.get(key);
     if (value !== undefined) {
@@ -109,14 +147,11 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
 
   // A malformed file (for example a quote that is never closed) can pair quotes differently once a quoted old value
   // is replaced, folding the new seed into another setting's value. Save only what dotenv reads back as intended.
-  const after = parse(text);
-  const expected: Record<string, string> = { ...before, ...values };
-  const keys = [...Object.keys(expected), ...Object.keys(after)];
-  if (keys.some((key) => after[key] !== expected[key])) {
-    throw new Error(
-      `Couldn't update ${path.relative(process.cwd(), file)} safely (check it for an unclosed quote), so it wasn't ` +
-        "changed. Fix it, or set PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID in it by hand.",
-    );
+  if (before) {
+    const after = dotenv.parse(text);
+    const expected: Record<string, string> = { ...before, ...values };
+    const keys = [...Object.keys(expected), ...Object.keys(after)];
+    if (keys.some((key) => after[key] !== expected[key])) throw unsafeUpdate();
   }
 
   // Write privately, then replace the file in one rename so a reader always sees a complete set of settings.

@@ -434,6 +434,48 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     }
   });
 
+  it("preserves Compose multiline values with alternate separators, whitespace and same-line assignments", async () => {
+    const headers = [
+      "MONGODB_PASSWORD:",
+      "\u00a0MONGODB_PASSWORD=",
+      "MONGODB_PASSWORD=\u00a0",
+      "FIRST='ok' MONGODB_PASSWORD=",
+    ];
+    for (const header of headers) {
+      const unrelated = `${header}'first line\nPI_MERCHANT_SECRET=keep this text\nlast line'\n`;
+      const r = await setup([SECRET, "42", "y"], {}, (dir) => {
+        fs.writeFileSync(path.join(dir, ".env"), unrelated);
+      });
+      assert.equal(r.code, 0, r.out);
+      assert.equal(
+        read(path.join(r.dir, ".env")),
+        unrelated + `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`,
+      );
+    }
+  });
+
+  it("updates a quoted Compose key without consuming a following same-line assignment", async () => {
+    const r = await setup([SECRET, "42", "y"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, ".env"), "PI_MERCHANT_SECRET='old' PORT=8000\n");
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(
+      read(path.join(r.dir, ".env")),
+      `PI_MERCHANT_SECRET=${SECRET}\n PORT=8000\nPI_SUBSCRIPTION_SERVICE_ID=42\n`,
+    );
+  });
+
+  it("leaves an unclosed Compose value and its contents untouched", async () => {
+    const original = "MONGODB_PASSWORD: 'first line\nPI_MERCHANT_SECRET=keep this text\n";
+    const r = await setup([SECRET, "42", "y"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, ".env"), original);
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Couldn't update \S*\.env safely/);
+    assert.equal(read(path.join(r.dir, ".env")), original);
+    assert.ok(!r.out.includes(SECRET), "the secret is never printed");
+  });
+
   it("refuses to save when an unclosed quote would fold the new seed into another setting", async () => {
     // dotenv reads SHOP_NAME as `"Bob's shop` here. With the quoted old seed replaced, its quote would close on
     // NOTE's instead, and SHOP_NAME would take in the new seed while PI_MERCHANT_SECRET disappeared.
