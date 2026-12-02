@@ -62,9 +62,10 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
     });
     if (!found) text += `${text && !text.endsWith("\n") ? "\n" : ""}${key}=${value}\n`;
   }
+  // Tighten an existing .env before the secret goes in, so it is never readable by others, even briefly. (The
+  // mode given to writeFileSync only applies to a new file.)
+  if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
   fs.writeFileSync(file, text, { mode: 0o600 });
-  // The mode above only applies to a new file: an existing .env keeps its permissions unless they're set.
-  fs.chmodSync(file, 0o600);
 }
 
 async function main(): Promise<number> {
@@ -100,6 +101,7 @@ async function main(): Promise<number> {
       if (fs.existsSync(DOCKER_ENV)) {
         saveToEnvFile(DOCKER_ENV, values);
         console.log(`Saved to ${dockerEnv}. Restart with: docker-compose up -d --build backend`);
+        console.log("Docker only previews until you also set SUBSCRIPTION_PROCESS_MODE=submit there.");
       } else {
         // The Docker deployment needs the rest of the root .env too (database, session secret, URLs).
         console.log(
