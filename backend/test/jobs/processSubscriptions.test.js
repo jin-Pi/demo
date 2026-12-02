@@ -405,6 +405,19 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     }
   });
 
+  it("refuses to save when an unclosed quote would fold the new seed into another setting", async () => {
+    // dotenv reads SHOP_NAME as `"Bob's shop` here. With the quoted old seed replaced, its quote would close on
+    // NOTE's instead, and SHOP_NAME would take in the new seed while PI_MERCHANT_SECRET disappeared.
+    const original = `SHOP_NAME="Bob's shop\nPI_MERCHANT_SECRET="SOLD"\nNOTE=5"\n`;
+    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, "backend/.env"), original);
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Couldn't update \S*\.env safely/);
+    assert.equal(read(path.join(r.dir, "backend/.env")), original);
+    assert.ok(!r.out.includes(SECRET), "the secret is never printed");
+  });
+
   it("disables terminal echo for the seed even when stdout is piped", async () => {
     const r = await setup([SECRET, "42", "n"], { NODE_OPTIONS: "--require ./terminal-stdin.js" }, (dir) => {
       // Model a TTY input without needing a platform-specific command to allocate a pseudo-terminal.

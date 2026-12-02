@@ -5,6 +5,7 @@
 import fs from "fs";
 import path from "path";
 import readline from "readline";
+import dotenv from "dotenv";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
 
 const BACKEND_ENV = path.resolve(__dirname, "../../.env");
@@ -62,6 +63,7 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
   let text = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   text = text.slice(bom.length);
+  const before = dotenv.parse(text);
   const remaining = new Map(Object.entries(values));
   // Recognize dotenv assignments, including quoted multiline values, so a line inside another setting's
   // value is left alone. Rewrite the first assignment for each target key and remove later duplicates.
@@ -79,6 +81,18 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
     if (value !== undefined) {
       text += `${text && !/[\r\n]$/.test(text) ? newline : ""}${key}=${value}${newline}`;
     }
+  }
+
+  // A malformed file (for example a quote that is never closed) can pair quotes differently once a quoted old value
+  // is replaced, folding the new seed into another setting's value. Save only what dotenv reads back as intended.
+  const after = dotenv.parse(text);
+  const expected: Record<string, string> = { ...before, ...values };
+  const keys = [...Object.keys(expected), ...Object.keys(after)];
+  if (keys.some((key) => after[key] !== expected[key])) {
+    throw new Error(
+      `Couldn't update ${path.relative(process.cwd(), file)} safely (check it for an unclosed quote), so it wasn't ` +
+        "changed. Fix it, or set PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID in it by hand.",
+    );
   }
 
   // Write privately, then replace the file in one rename so a reader always sees a complete set of settings.
