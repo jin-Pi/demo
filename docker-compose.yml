@@ -29,6 +29,11 @@ services:
     # Lets the subscription job finish a batch it is sending when the container stops. Keep it longer than
     # kill_timeout in backend/docker/processes.config.js (240 s), which explains the numbers.
     stop_grace_period: 250s
+    # PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID for the subscription job, written by `yarn subscriptions:setup`
+    # (see doc/subscription-processing.md). The app starts without the file. Needs Docker Compose 2.24 or later.
+    env_file:
+      - path: ./backend/.env.subscriptions
+        required: false
     ports:
       - "8000:8000"
     environment:
@@ -41,8 +46,6 @@ services:
       MONGODB_USERNAME: ${MONGODB_USERNAME}
       MONGODB_PASSWORD: ${MONGODB_PASSWORD}
       FRONTEND_URL: ${FRONTEND_URL}
-      PI_MERCHANT_SECRET: ${PI_MERCHANT_SECRET:-}
-      PI_SUBSCRIPTION_SERVICE_ID: ${PI_SUBSCRIPTION_SERVICE_ID:-}
       SUBSCRIPTION_PROCESS_EVERY_MINUTES: ${SUBSCRIPTION_PROCESS_EVERY_MINUTES:-}
       SUBSCRIPTION_PROCESS_BATCH_SIZE: ${SUBSCRIPTION_PROCESS_BATCH_SIZE:-}
       # Previews only until you set SUBSCRIPTION_PROCESS_MODE=submit (see doc/subscription-processing.md).

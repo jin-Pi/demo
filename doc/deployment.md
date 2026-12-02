@@ -23,8 +23,9 @@ a root shell with `sudo bash`.
 
 ### 1. Install Docker and docker-compose
 
-Run the following command in order to get the latest docker version and the latest docker-compose version
-(required because of [this issue](https://github.com/datahub-project/datahub/issues/2020#issuecomment-736850314))
+Run the following command in order to get the latest docker version and a recent docker-compose version
+(required because of [this issue](https://github.com/datahub-project/datahub/issues/2020#issuecomment-736850314)).
+`docker-compose.yml` needs Docker Compose 2.24 or later.
 
 ```shell
 apt-get update && \
@@ -33,7 +34,7 @@ curl -fsSL https://download.docker.com/linux/ubuntu/gpg | apt-key add - && \
 add-apt-repository "deb [arch=amd64] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" && \
 apt-get update && \
 apt-get install -y docker-ce docker-ce-cli containerd.io && \
-curl -L "https://github.com/docker/compose/releases/download/1.27.4/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose && \
+curl -L "https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-$(uname -m)" -o /usr/local/bin/docker-compose && \
 chmod +x /usr/local/bin/docker-compose
 ```
 

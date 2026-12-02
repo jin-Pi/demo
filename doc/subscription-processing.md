@@ -24,7 +24,8 @@ yarn subscriptions:preview    # 2. see what would be charged (spends nothing)
 yarn subscriptions:start      # 3. run now, then wait 60 minutes after each run, until Ctrl-C
 ```
 
-`setup` checks on Pi Testnet that the wallet owns the service, then saves both values to `backend/.env`.
+`setup` checks on Pi Testnet that the wallet owns the service, then saves both values to
+`backend/.env.subscriptions` (see [Where the settings live](#where-the-settings-live)).
 `yarn subscriptions:run` runs the job once and exits. A one-page overview of the job is in
 [`backend/src/jobs/README.md`](../backend/src/jobs/README.md). On a server, schedule it instead (see
 [Schedule it](#schedule-it)).
@@ -42,9 +43,27 @@ service and wallet.
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
 | `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. The Docker deployment defaults to `simulate`: set `submit` there to start collecting. |
 
-**Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
-environment variable or your `.env` file on the server, never in the code, a commit or the frontend.
-If you symlink either `.env` file, use a target named `.env` inside the repository or a private file outside it.
+**Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in
+`backend/.env.subscriptions` or an environment variable on the server, never in the code, a commit or the frontend.
+
+### Where the settings live
+
+`yarn subscriptions:setup` saves `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID`, and nothing else, to
+`backend/.env.subscriptions`. Setup owns that file: each run replaces it whole (readable only by you, mode 600),
+so don't add other settings to it. It never edits `backend/.env` or the root `.env`. Git and the Docker build
+ignore the file. Setup refuses to replace it if it is a symlink.
+
+Both ways of running the job read it:
+
+- **Locally** (`yarn subscriptions:*`), the job takes each setting from the first of these that has it: the
+  environment (your shell, PM2, Docker), then `backend/.env.subscriptions`, then `backend/.env`. Put the optional
+  settings in `backend/.env`.
+- **With Docker**, `docker-compose.yml` passes the file to the backend container (an optional `env_file`, which
+  needs Docker Compose 2.24 or later). Put the optional settings in the root `.env`.
+
+**Upgrading from an earlier version of this job:** if you saved the two settings in `backend/.env` or the root
+`.env` before, remove those lines and run `yarn subscriptions:setup` again (setup points out any it finds). The
+Docker deployment no longer reads them from the root `.env`, so the job isn't scheduled until the new file exists.
 
 The merchant wallet pays the transaction fees, so keep it funded. Each batch is simulated first (free) and only
 sent when something in it is due, so a batch with nothing due costs nothing. A batch that is sent costs about
@@ -62,8 +81,8 @@ yarn subscriptions:preview   # preview, spends nothing
 yarn subscriptions:run       # collect the renewals that are due, once
 ```
 
-The job reads `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID` from `backend/.env` (`yarn
-subscriptions:setup` saves them there) or from the environment.
+The job reads `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID` from the environment, from
+`backend/.env.subscriptions` (where `yarn subscriptions:setup` saves them) or from `backend/.env`, in that order.
 
 The output has one line per batch, then a summary:
 
@@ -108,15 +127,14 @@ flight, and its transaction may still land.
 ### Docker deployment (built in)
 
 With the [Docker deployment](./deployment.md), the backend container schedules the job itself (with PM2,
-see [`backend/docker/processes.config.js`](../backend/docker/processes.config.js)). Set the variables in
-the `.env` file at the root of the repository:
+see [`backend/docker/processes.config.js`](../backend/docker/processes.config.js)). Run `yarn subscriptions:setup`
+in `backend/` on the server; `docker-compose.yml` passes the `backend/.env.subscriptions` it writes to the backend
+container. Set the optional settings in the `.env` file at the root of the repository:
 
 ```shell
-PI_MERCHANT_SECRET=S...
-PI_SUBSCRIPTION_SERVICE_ID=<your service id>
 # optional, minutes between runs:
 SUBSCRIPTION_PROCESS_EVERY_MINUTES=60
-# preview before enabling submissions:
+# preview before enabling submissions (the default for Docker):
 SUBSCRIPTION_PROCESS_MODE=simulate
 ```
 
@@ -126,10 +144,11 @@ container starts, then `SUBSCRIPTION_PROCESS_EVERY_MINUTES` after each run ends.
 `RUN FAILED` line to stderr, which you can alert on.
 
 Check the preview logs, then change `SUBSCRIPTION_PROCESS_MODE` to `submit` and run
-`docker-compose up -d backend` again. A value exported in the shell takes precedence over the root `.env`.
+`docker-compose up -d backend` again. A value exported in the shell takes precedence over the root `.env` for the
+optional settings. Rerun `docker-compose up -d backend` after setup changes `backend/.env.subscriptions` too.
 
 **The secret is in the whole backend container.** Docker passes `PI_MERCHANT_SECRET` to the backend
-container, so the API processes can read it too, and anyone who can run `docker inspect` on the host can see
+container (only that one), so the API processes can read it too, and anyone who can run `docker inspect` on the host can see
 it. That's fine for this demo; in production, run the job in a separate container (or on a separate host) that
 is the only one given the secret.
 
@@ -175,8 +194,8 @@ A skipped run logs nothing; the next one collects whatever is due. macOS doesn't
 Cron doesn't load your shell's `PATH`, so replace `/path/to/node/bin` with the folder that `dirname "$(which node)"`
 prints (`yarn` must be in it too, or use its full path).
 
-The job reads `backend/.env`, so the variables can live there. Build the backend (`yarn build`) after each
-update so the job runs the current code.
+The job reads `backend/.env.subscriptions` and `backend/.env`, so the variables can live there. Build the backend
+(`yarn build`) after each update so the job runs the current code.
 
 ## Don't run it at the same time as A2U payments from the same wallet
 

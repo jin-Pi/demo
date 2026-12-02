@@ -12,9 +12,10 @@ const apps = [{
 // loop (--start): once when the container starts, then SUBSCRIPTION_PROCESS_EVERY_MINUTES (default 60) after each
 // run ends, so runs never overlap and a long run is never cut short. If it exits (for example over a bad setting),
 // PM2 starts it again after a minute.
-// It is only scheduled once PI_SUBSCRIPTION_SERVICE_ID and PI_MERCHANT_SECRET are both set (blank counts as not
-// set, as in the job itself), so the app runs as before without them. Default to simulate even if the
-// container was started without Compose or the mode contains only whitespace.
+// It is only scheduled once PI_SUBSCRIPTION_SERVICE_ID and PI_MERCHANT_SECRET are both set (docker-compose.yml
+// passes them from backend/.env.subscriptions; blank counts as not set, as in the job itself), so the app runs as
+// before without them. Default to simulate even if the container was started without Compose or the mode contains
+// only whitespace.
 //
 // PI_MERCHANT_SECRET controls the merchant wallet's funds. Here it is in the environment of the whole backend
 // container: the API workers above can read it too, and it shows in `docker inspect`. That keeps this demo simple;

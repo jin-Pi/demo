@@ -12,8 +12,8 @@ const BACKEND = path.resolve(__dirname, "../..");
 const FAKE = path.join(__dirname, "fakePiBackend.js");
 const SECRET = "S" + "A".repeat(55);
 
-// A copy of build/ in a temporary backend folder (setup writes ../../.env relative to the built file). Every
-// sandbox is removed once all the tests have run.
+// A copy of build/ in a temporary backend folder (setup writes ../../.env.subscriptions relative to the built
+// file). Every sandbox is removed once all the tests have run.
 const sandboxes = [];
 after(() => sandboxes.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 function sandbox() {
@@ -369,128 +369,79 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
       prepare,
     });
   const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+  const setupFile = (dir) => path.join(dir, "backend/.env.subscriptions");
+  const expectedFile = (seed, id) =>
+    "# Written by `yarn subscriptions:setup`, which replaces this whole file each time it runs.\n" +
+    "# Never commit or share it. Put other settings in backend/.env (local runs) or the root .env (Docker).\n" +
+    `PI_MERCHANT_SECRET=${seed}\nPI_SUBSCRIPTION_SERVICE_ID=${id}\n`;
 
-  it("checks the values, then saves them to backend/.env and, when asked, the root .env, both mode 600", async () => {
-    const r = await setup([SECRET, "42", "y"], { PI_MERCHANT_SECRET: "", PI_SUBSCRIPTION_SERVICE_ID: "" }, (dir) => {
-      fs.writeFileSync(path.join(dir, ".env"), "MONGODB_PASSWORD=x\n");
+  it("checks the values, then writes only backend/.env.subscriptions, mode 600, never the .env files", async () => {
+    // Files setup used to edit in place, including a bare CR that once moved the seed into MONGODB_PASSWORD.
+    const rootEnv = "# Settings\nMONGODB_PASSWORD=ordinary\r";
+    const backendEnv = "PORT=8000\r\nMESSAGE='a\rb'\n";
+    const r = await setup([SECRET, "42"], { PI_MERCHANT_SECRET: "", PI_SUBSCRIPTION_SERVICE_ID: "" }, (dir) => {
+      fs.writeFileSync(path.join(dir, ".env"), rootEnv);
+      fs.writeFileSync(path.join(dir, "backend/.env"), backendEnv);
     });
     assert.equal(r.code, 0, r.out);
     assert.equal(r.count("FAKE count ok"), 1);
     assert.equal(r.count("FAKE simulate"), 0);
     assert.equal(r.count("FAKE submit"), 0);
-    for (const file of [path.join(r.dir, "backend/.env"), path.join(r.dir, ".env")]) {
-      assert.match(read(file), new RegExp(`^PI_MERCHANT_SECRET=${SECRET}$`, "m"));
-      assert.match(read(file), /^PI_SUBSCRIPTION_SERVICE_ID=42$/m);
-      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-    }
+    assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
+    assert.equal(fs.statSync(setupFile(r.dir)).mode & 0o777, 0o600);
+    assert.equal(read(path.join(r.dir, ".env")), rootEnv);
+    assert.equal(read(path.join(r.dir, "backend/.env")), backendEnv);
+    assert.match(r.out, /Saved to backend[/\\]\.env\.subscriptions/);
+    assert.doesNotMatch(r.out, /Note:/);
     assert.ok(!r.out.includes(SECRET), "the secret is never printed");
   });
 
-  it("replaces a key that appears twice, so the old value can't win", async () => {
-    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
-      fs.writeFileSync(
-        path.join(dir, "backend/.env"),
-        "PI_SUBSCRIPTION_SERVICE_ID=1\nPORT=8000\nPI_SUBSCRIPTION_SERVICE_ID=1\n",
-      );
+  it("replaces an existing file whole, atomically, and tightens its permissions to 600", async () => {
+    const old = `PI_MERCHANT_SECRET=S${"B".repeat(55)}\nPI_SUBSCRIPTION_SERVICE_ID=1\nSUBSCRIPTION_PROCESS_MODE=submit\n`;
+    const r = await setup([SECRET, "42"], {}, (dir) => {
+      fs.writeFileSync(setupFile(dir), old, { mode: 0o644 });
+      // A hard link to the old file keeps the old contents: the new file is renamed into place, not written into it.
+      fs.linkSync(setupFile(dir), path.join(dir, "original"));
     });
     assert.equal(r.code, 0, r.out);
-    assert.equal(
-      read(path.join(r.dir, "backend/.env")),
-      `PI_SUBSCRIPTION_SERVICE_ID=42\nPORT=8000\nPI_MERCHANT_SECRET=${SECRET}\n`,
+    assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
+    assert.equal(fs.statSync(setupFile(r.dir)).mode & 0o777, 0o600);
+    assert.equal(read(path.join(r.dir, "original")), old);
+    // No temporary files are left behind.
+    assert.deepEqual(
+      fs.readdirSync(path.join(r.dir, "backend")).filter((name) => name.startsWith(".env")),
+      [".env.subscriptions"],
     );
   });
 
-  it("preserves a UTF-8 BOM and unrelated multiline values while updating dotenv assignments", async () => {
-    const unrelated = "\uFEFFMESSAGE='first line\r\nPI_MERCHANT_SECRET=keep this text\r\nlast line'\r\n";
-    const r = await setup([SECRET, "42", "y"], {}, (dir) => {
-      const original = unrelated + [
-        "  export PI_SUBSCRIPTION_SERVICE_ID = '1' # old id",
-        "PI_MERCHANT_SECRET = \"old\r\nseed\"",
-        "PI_SUBSCRIPTION_SERVICE_ID = 10",
-        "export PI_MERCHANT_SECRET='older'",
-        "PORT=8000",
-        "",
-      ].join("\r\n");
-      for (const file of [".env", "backend/.env"]) fs.writeFileSync(path.join(dir, file), original);
-    });
-    assert.equal(r.code, 0, r.out);
-    const expected = unrelated + `PI_SUBSCRIPTION_SERVICE_ID=42\r\nPI_MERCHANT_SECRET=${SECRET}\r\nPORT=8000\r\n`;
-    for (const file of [".env", "backend/.env"]) {
-      assert.equal(read(path.join(r.dir, file)), expected);
-    }
-  });
-
-  it("keeps the new seed out of multiline Compose settings whose names dotenv doesn't accept", async () => {
-    // Compose's names can have brackets and any Unicode letter or digit; the dotenv package's can't.
-    for (const [name, existing] of ["LABELS[shop]", "NOTÉ", "店名"].flatMap((n) => [[n, ""], [n, "PI_MERCHANT_SECRET=old\n"]])) {
-      const unrelated = `${name}='first line\nPI_MERCHANT_SECRET=keep this text\nlast line'\n`;
-      const r = await setup([SECRET, "42", "y"], {}, (dir) => {
-        fs.writeFileSync(path.join(dir, ".env"), existing + unrelated);
-      });
-      assert.equal(r.code, 0, r.out);
-      const seed = `PI_MERCHANT_SECRET=${SECRET}\n`;
-      const expected = (existing ? seed + unrelated : unrelated + seed) + "PI_SUBSCRIPTION_SERVICE_ID=42\n";
-      assert.equal(read(path.join(r.dir, ".env")), expected);
-    }
-  });
-
-  it("preserves Compose multiline values with alternate separators, whitespace and same-line assignments", async () => {
-    const headers = [
-      "MONGODB_PASSWORD:",
-      "\u00a0MONGODB_PASSWORD=",
-      "MONGODB_PASSWORD=\u00a0",
-      "FIRST='ok' MONGODB_PASSWORD=",
-    ];
-    for (const header of headers) {
-      const unrelated = `${header}'first line\nPI_MERCHANT_SECRET=keep this text\nlast line'\n`;
-      const r = await setup([SECRET, "42", "y"], {}, (dir) => {
-        fs.writeFileSync(path.join(dir, ".env"), unrelated);
-      });
-      assert.equal(r.code, 0, r.out);
-      assert.equal(
-        read(path.join(r.dir, ".env")),
-        unrelated + `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`,
-      );
-    }
-  });
-
-  it("updates a quoted Compose key without consuming a following same-line assignment", async () => {
-    const r = await setup([SECRET, "42", "y"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, ".env"), "PI_MERCHANT_SECRET='old' PORT=8000\n");
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.equal(
-      read(path.join(r.dir, ".env")),
-      `PI_MERCHANT_SECRET=${SECRET}\n PORT=8000\nPI_SUBSCRIPTION_SERVICE_ID=42\n`,
-    );
-  });
-
-  it("leaves an unclosed Compose value and its contents untouched", async () => {
-    const original = "MONGODB_PASSWORD: 'first line\nPI_MERCHANT_SECRET=keep this text\n";
-    const r = await setup([SECRET, "42", "y"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, ".env"), original);
+  it("refuses to replace a symlink and leaves it and its target alone", async () => {
+    const r = await setup([SECRET, "42"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, "backend/settings"), "PORT=8000\n");
+      fs.symlinkSync("settings", setupFile(dir));
     });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /Couldn't update \S*\.env safely/);
-    assert.equal(read(path.join(r.dir, ".env")), original);
+    assert.match(r.out, /isn't a regular file/);
+    assert.equal(fs.readlinkSync(setupFile(r.dir)), "settings");
+    assert.equal(read(path.join(r.dir, "backend/settings")), "PORT=8000\n");
     assert.ok(!r.out.includes(SECRET), "the secret is never printed");
   });
 
-  it("refuses to save when an unclosed quote would fold the new seed into another setting", async () => {
-    // dotenv reads SHOP_NAME as `"Bob's shop` here. With the quoted old seed replaced, its quote would close on
-    // NOTE's instead, and SHOP_NAME would take in the new seed while PI_MERCHANT_SECRET disappeared.
-    const original = `SHOP_NAME="Bob's shop\nPI_MERCHANT_SECRET="SOLD"\nNOTE=5"\n`;
-    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, "backend/.env"), original);
+  it("points out settings left in the .env files by earlier versions, without changing or printing them", async () => {
+    const old = `S${"C".repeat(55)}`;
+    const r = await setup([SECRET, "42"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, ".env"), `MONGODB_PASSWORD=x\nPI_MERCHANT_SECRET=${old}\n`);
+      fs.writeFileSync(path.join(dir, "backend/.env"), "export PI_SUBSCRIPTION_SERVICE_ID = 7\n");
     });
-    assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /Couldn't update \S*\.env safely/);
-    assert.equal(read(path.join(r.dir, "backend/.env")), original);
-    assert.ok(!r.out.includes(SECRET), "the secret is never printed");
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.count("Note:"), 2, r.out);
+    assert.match(r.out, /Note: \.env still sets/);
+    assert.match(r.out, /Note: backend[/\\]\.env still sets/);
+    assert.equal(read(path.join(r.dir, ".env")), `MONGODB_PASSWORD=x\nPI_MERCHANT_SECRET=${old}\n`);
+    assert.ok(!r.out.includes(old) && !r.out.includes(SECRET), "no seed is printed");
   });
 
   it("disables terminal echo for the seed even when stdout is piped", async () => {
-    const r = await setup([SECRET, "42", "n"], { NODE_OPTIONS: "--require ./terminal-stdin.js" }, (dir) => {
+    const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./terminal-stdin.js" }, (dir) => {
       // Model a TTY input without needing a platform-specific command to allocate a pseudo-terminal.
       fs.writeFileSync(path.join(dir, "terminal-stdin.js"), `
         process.stdin.isTTY = true;
@@ -503,42 +454,8 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.ok(!r.out.includes(SECRET), "the secret is never printed");
   });
 
-  it("replaces the file atomically and preserves a symlink to it", async () => {
-    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
-      fs.mkdirSync(path.join(dir, "backend/private"));
-      fs.writeFileSync(path.join(dir, "backend/private/.env"), "PORT=8000\n");
-      fs.linkSync(path.join(dir, "backend/private/.env"), path.join(dir, "original"));
-      fs.symlinkSync("private/.env", path.join(dir, "backend/.env"));
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.ok(fs.lstatSync(path.join(r.dir, "backend/.env")).isSymbolicLink());
-    assert.equal(read(path.join(r.dir, "original")), "PORT=8000\n");
-    assert.equal(read(path.join(r.dir, "backend/private/.env")), `PORT=8000\nPI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`);
-  });
-
-  it("refuses to save through a symlink to a repository file with a public name", async () => {
-    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, "backend/settings"), "PORT=8000\n");
-      fs.symlinkSync("settings", path.join(dir, "backend/.env"));
-    });
-    assert.equal(r.code, 1);
-    assert.match(r.out, /Use a file named \.env/);
-    assert.equal(read(path.join(r.dir, "backend/settings")), "PORT=8000\n");
-    assert.ok(fs.lstatSync(path.join(r.dir, "backend/.env")).isSymbolicLink());
-  });
-
-  it("leaves a dangling backend .env symlink in place", async () => {
-    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
-      fs.symlinkSync("missing/.env", path.join(dir, "backend/.env"));
-    });
-    assert.equal(r.code, 1);
-    assert.match(r.out, /backend[/\\]\.env/);
-    assert.equal(fs.readlinkSync(path.join(r.dir, "backend/.env")), "missing/.env");
-  });
-
   it("cancels without writing settings when Ctrl-C is pressed during the ownership check", async () => {
     const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./interrupt-check.js" }, (dir) => {
-      fs.writeFileSync(path.join(dir, "backend/.env"), "PORT=8000\n");
       fs.writeFileSync(path.join(dir, "interrupt-check.js"), `
         process.stdin.isTTY = true;
         process.stdin.setRawMode = () => {};
@@ -553,65 +470,119 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     });
     assert.match(r.out, /FAKE count ok/);
     assert.equal(r.code, 130, r.out);
-    assert.equal(read(path.join(r.dir, "backend/.env")), "PORT=8000\n");
+    assert.equal(read(setupFile(r.dir)), null);
   });
 
-  it("keeps the other lines of an existing .env and tightens its permissions to 600", async () => {
-    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, "backend/.env"), "PORT=8000\nPI_SUBSCRIPTION_SERVICE_ID=1\n", { mode: 0o644 });
+  for (const [answers, message] of [
+    [["S" + "a".repeat(55), "42"], /secret seed must be 56 characters/],
+    [[SECRET, "4 2"], /service id must be a whole number/],
+  ]) {
+    it(`saves nothing and checks nothing when a value is malformed: ${message.source}`, async () => {
+      const r = await setup(answers);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, message);
+      assert.equal(r.count("FAKE count"), 0);
+      assert.equal(read(setupFile(r.dir)), null);
+      assert.ok(!r.out.includes(answers[0]), "the seed is never printed");
     });
-    assert.equal(r.code, 0, r.out);
-    const file = path.join(r.dir, "backend/.env");
-    assert.equal(read(file), `PORT=8000\nPI_SUBSCRIPTION_SERVICE_ID=42\nPI_MERCHANT_SECRET=${SECRET}\n`);
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  });
-
-  it("doesn't create a root .env that would have nothing but these two settings", async () => {
-    const r = await setup([SECRET, "42", "y"]);
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /There's no \S*\.env yet\. Create it from \.env\.example/);
-    assert.equal(read(path.join(r.dir, ".env")), null);
-    assert.ok(read(path.join(r.dir, "backend/.env")));
-  });
-
-  it("saves only backend/.env when the input ends before the last answer", async () => {
-    const r = await setup([SECRET, "42"]);
-    assert.equal(r.code, 0, r.out);
-    assert.ok(read(path.join(r.dir, "backend/.env")));
-    assert.equal(read(path.join(r.dir, ".env")), null);
-  });
+  }
 
   it("saves nothing when the check fails", async () => {
-    const r = await setup([SECRET, "42", "y"], { FAKE_COUNT_STEPS: JSON.stringify(["simulation_failed"]) });
+    const r = await setup([SECRET, "42"], { FAKE_COUNT_STEPS: JSON.stringify(["simulation_failed"]) });
     assert.equal(r.code, 1);
     assert.match(r.out, /Not saved/);
-    assert.equal(read(path.join(r.dir, "backend/.env")), null);
+    assert.equal(read(setupFile(r.dir)), null);
   });
 
   it("saves nothing when the input ends early", async () => {
     const r = await setup([SECRET]);
     assert.equal(r.code, 1);
     assert.match(r.out, /Setup cancelled/);
-    assert.equal(read(path.join(r.dir, "backend/.env")), null);
+    assert.equal(read(setupFile(r.dir)), null);
   });
 });
 
-describe("settings file", () => {
-  it("reads backend/.env (where setup saves) even when started from another folder", async () => {
-    const r = await job(
-      {},
-      {
-        args: ["--simulate"],
-        env: { PI_MERCHANT_SECRET: undefined, PI_SUBSCRIPTION_SERVICE_ID: undefined },
-        prepare: (dir) =>
-          fs.writeFileSync(
-            path.join(dir, "backend/.env"),
-            `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=99\n`,
-          ),
-      },
-    );
+describe("settings files", { concurrency: true }, () => {
+  const unset = { PI_MERCHANT_SECRET: undefined, PI_SUBSCRIPTION_SERVICE_ID: undefined };
+  const files = (subscriptions, env) => (dir) => {
+    if (subscriptions) fs.writeFileSync(path.join(dir, "backend/.env.subscriptions"), subscriptions);
+    if (env) fs.writeFileSync(path.join(dir, "backend/.env"), env);
+  };
+
+  it("reads backend/.env.subscriptions (where setup saves) even when started from another folder", async () => {
+    const r = await job({}, {
+      args: ["--simulate"],
+      env: unset,
+      prepare: files(`PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=99\n`),
+    });
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /Processing service 99/);
+  });
+
+  it("still reads settings set by hand in backend/.env", async () => {
+    const r = await job({}, {
+      args: ["--simulate"],
+      env: unset,
+      prepare: files(undefined, `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=98\n`),
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Processing service 98/);
+  });
+
+  it("prefers the environment, then backend/.env.subscriptions, then backend/.env", async () => {
+    const both = files(
+      "PI_SUBSCRIPTION_SERVICE_ID=2\n",
+      `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=3\n`,
+    );
+    const fromFile = await job({}, { args: ["--simulate"], env: unset, prepare: both });
+    assert.equal(fromFile.code, 0, fromFile.out);
+    assert.match(fromFile.out, /Processing service 2 /);
+    const env = { ...unset, PI_SUBSCRIPTION_SERVICE_ID: "1" };
+    const fromEnv = await job({}, { args: ["--simulate"], env, prepare: both });
+    assert.equal(fromEnv.code, 0, fromEnv.out);
+    assert.match(fromEnv.out, /Processing service 1 /);
+  });
+});
+
+describe("Docker Compose: docker-compose.yml", () => {
+  const compose = require("node:child_process").spawnSync("docker", ["compose", "version"], { encoding: "utf8" });
+  const skip = compose.status === 0 ? false : "docker compose isn't installed";
+
+  // Renders the real docker-compose.yml in a temporary copy of the repository layout with a synthetic root .env.
+  const render = (subscriptions) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subscription-compose-"));
+    sandboxes.push(dir);
+    fs.copyFileSync(path.join(BACKEND, "../docker-compose.yml"), path.join(dir, "docker-compose.yml"));
+    fs.mkdirSync(path.join(dir, "backend"));
+    fs.writeFileSync(path.join(dir, ".env"), "MONGODB_PASSWORD=ordinary\nDATA_DIRECTORY=./data\n");
+    if (subscriptions) fs.writeFileSync(path.join(dir, "backend/.env.subscriptions"), subscriptions, { mode: 0o600 });
+    const result = require("node:child_process").spawnSync(
+      "docker",
+      ["compose", "--project-directory", dir, "config", "--format", "json"],
+      { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).services;
+  };
+
+  it("passes backend/.env.subscriptions to the backend only, and keeps simulate as the default", { skip }, () => {
+    const services = render(`# comment\nPI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`);
+    const env = services.backend.environment;
+    assert.equal(env.PI_MERCHANT_SECRET, SECRET);
+    assert.equal(env.PI_SUBSCRIPTION_SERVICE_ID, "42");
+    assert.equal(env.SUBSCRIPTION_PROCESS_MODE, "simulate");
+    assert.equal(env.MONGODB_PASSWORD, "ordinary");
+    assert.equal(services.mongo.environment.MONGO_INITDB_ROOT_PASSWORD, "ordinary");
+    for (const name of ["frontend", "mongo", "reverse-proxy"]) {
+      assert.equal(services[name].environment?.PI_MERCHANT_SECRET, undefined, name);
+    }
+  });
+
+  it("starts without backend/.env.subscriptions, with the job's settings unset", { skip }, () => {
+    const env = render().backend.environment;
+    assert.equal(env.PI_MERCHANT_SECRET, undefined);
+    assert.equal(env.PI_SUBSCRIPTION_SERVICE_ID, undefined);
+    assert.equal(env.MONGODB_PASSWORD, "ordinary");
   });
 });
 

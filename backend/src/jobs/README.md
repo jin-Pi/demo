@@ -23,7 +23,9 @@ yarn subscriptions:start      # 3. run now, then wait 60 minutes after each run,
 ```
 
 That's all. `setup` checks on Pi Testnet that the wallet owns the service before saving anything, and saves
-to `backend/.env` (never committed). Each command builds the code first, so there's no separate build step.
+the two values to `backend/.env.subscriptions` (mode 600, never committed). Setup owns that file and replaces it
+whole each time; it never edits your `.env` files. Each command builds the code first, so there's no separate
+build step.
 
 Other commands:
 
@@ -56,7 +58,10 @@ logs the txid and stops that run. The next run collects whatever is still due.
 ## Settings
 
 You only need the two that `setup` asks for. Everything else has a default; change it in `backend/.env`
-only if you need to. All of them are in [`subscriptionSettings.ts`](./subscriptionSettings.ts).
+(or the root `.env` for Docker) only if you need to. All of them are in
+[`subscriptionSettings.ts`](./subscriptionSettings.ts). The job takes each setting from the environment first,
+then `backend/.env.subscriptions`, then `backend/.env`. If an earlier version of setup saved the two settings in
+`backend/.env` or the root `.env`, remove those lines (setup points them out).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -72,9 +77,9 @@ fees in one run (`pi-backend`'s own retry plus the job's), and nobody is charged
 
 ## On a server
 
-- **Docker deployment:** when `setup` asks "Also save them for the Docker deployment?", answer `y` (the root
-  `.env` must already exist, see [deployment.md](../../../doc/deployment.md)), then run
-  `docker-compose up -d --build backend` from the repository root. The backend container then runs the
+- **Docker deployment:** run `setup` on the server, then `docker-compose up -d --build backend` from the
+  repository root (see [deployment.md](../../../doc/deployment.md); needs Docker Compose 2.24 or later).
+  `docker-compose.yml` passes `backend/.env.subscriptions` to the backend container, which then runs the
   job by itself, every `SUBSCRIPTION_PROCESS_EVERY_MINUTES`, as a preview until you set
   `SUBSCRIPTION_PROCESS_MODE=submit` in the root `.env`. Logs: `docker-compose logs backend`. The secret is then
   in the whole backend container's environment; see the doc below for running the job on its own.
@@ -94,5 +99,5 @@ Details, including a crontab line and the warning about A2U payments from the sa
 | --- | --- |
 | [`processSubscriptions.ts`](./processSubscriptions.ts) | The job: pages through the service's subscriptions and calls `process`, one batch per transaction. |
 | [`subscriptionSettings.ts`](./subscriptionSettings.ts) | Every setting and its default, in one place. |
-| [`setupSubscriptionProcessing.ts`](./setupSubscriptionProcessing.ts) | `yarn subscriptions:setup`: asks for the two required settings, checks them, saves them. |
+| [`setupSubscriptionProcessing.ts`](./setupSubscriptionProcessing.ts) | `yarn subscriptions:setup`: asks for the two required settings, checks them, saves them to `backend/.env.subscriptions`. |
 | [`../../test/jobs/`](../../test/jobs/) | Tests: `yarn test:jobs` runs the job and setup against a fake `pi-backend` (no network, nothing spent). |

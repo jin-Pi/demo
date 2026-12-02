@@ -1,7 +1,7 @@
 // Every setting of the subscription processing job, in one place.
 //
 // Only two are required: PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID (`yarn subscriptions:setup`
-// asks for them and saves them to backend/.env). Everything else has a default that works as is.
+// asks for them and saves them to backend/.env.subscriptions). Everything else has a default that works as is.
 //
 //   Setting                               Default        What it does
 //   PI_MERCHANT_SECRET                    (required)     secret seed (S...) of the wallet that owns the service
@@ -14,9 +14,20 @@
 import dotenv from "dotenv";
 import path from "path";
 
-// backend/.env, where `yarn subscriptions:setup` saves the settings, wherever the job is started from. Variables
-// already in the environment (for example from Docker) win.
-dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+const BACKEND = path.resolve(__dirname, "../..");
+
+// The file `yarn subscriptions:setup` owns: it holds only PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID, and
+// setup replaces it whole each time. docker-compose.yml passes it to the backend container too.
+export const SETUP_FILE = path.join(BACKEND, ".env.subscriptions");
+
+// Where each setting comes from, first match wins: variables already in the environment (for example from
+// Docker or your shell), then backend/.env.subscriptions, then backend/.env. Both files are found from the
+// built code's location, wherever the job is started from, and either can be missing.
+dotenv.config({ path: [SETUP_FILE, path.join(BACKEND, ".env")] });
+
+// What setup and the job accept. setup checks them before writing, so the file only ever holds these characters.
+export const SEED_PATTERN = /^S[A-Z2-7]{55}$/;
+export const SERVICE_ID_PATTERN = /^\d+$/;
 
 export const DEFAULTS = {
   everyMinutes: 60,
@@ -51,10 +62,10 @@ export function readSettings(simulate = false): Settings {
     throw new Error(`Missing ${missing.join(" and ")}. Run \`yarn subscriptions:setup\` to set them.`);
   }
   // Checked here so that a typo stops the job right away, even when it's meant to keep running.
-  if (!/^S[A-Z2-7]{55}$/.test(merchantSecret)) {
+  if (!SEED_PATTERN.test(merchantSecret)) {
     throw new Error("PI_MERCHANT_SECRET must be a secret seed: 56 characters starting with S.");
   }
-  if (!/^\d+$/.test(serviceId)) {
+  if (!SERVICE_ID_PATTERN.test(serviceId)) {
     throw new Error("PI_SUBSCRIPTION_SERVICE_ID must be a whole number.");
   }
 
