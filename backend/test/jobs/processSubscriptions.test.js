@@ -302,6 +302,9 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
       fs.writeFileSync(path.join(dir, ".env"), "MONGODB_PASSWORD=x\n");
     });
     assert.equal(r.code, 0, r.out);
+    assert.equal(r.count("FAKE count ok"), 1);
+    assert.equal(r.count("FAKE simulate"), 0);
+    assert.equal(r.count("FAKE submit"), 0);
     for (const file of [path.join(r.dir, "backend/.env"), path.join(r.dir, ".env")]) {
       assert.match(read(file), new RegExp(`^PI_MERCHANT_SECRET=${SECRET}$`, "m"));
       assert.match(read(file), /^PI_SUBSCRIPTION_SERVICE_ID=42$/m);
@@ -322,6 +325,38 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
       read(path.join(r.dir, "backend/.env")),
       `PI_SUBSCRIPTION_SERVICE_ID=42\nPORT=8000\nPI_MERCHANT_SECRET=${SECRET}\n`,
     );
+  });
+
+  it("updates spaced, exported and quoted assignments without touching an unrelated multiline value", async () => {
+    const unrelated = "MESSAGE='first line\r\nPI_SUBSCRIPTION_SERVICE_ID=keep this text\r\nlast line'\r\n";
+    const r = await setup([SECRET, "42", "y"], {}, (dir) => {
+      const original = unrelated + [
+        "  export PI_SUBSCRIPTION_SERVICE_ID = '1' # old id",
+        "PI_MERCHANT_SECRET = \"old\r\nseed\"",
+        "PI_SUBSCRIPTION_SERVICE_ID = 10",
+        "export PI_MERCHANT_SECRET='older'",
+        "PORT=8000",
+        "",
+      ].join("\r\n");
+      for (const file of [".env", "backend/.env"]) fs.writeFileSync(path.join(dir, file), original);
+    });
+    assert.equal(r.code, 0, r.out);
+    const expected = unrelated + `PI_SUBSCRIPTION_SERVICE_ID=42\r\nPI_MERCHANT_SECRET=${SECRET}\r\nPORT=8000\r\n`;
+    for (const file of [".env", "backend/.env"]) {
+      assert.equal(read(path.join(r.dir, file)), expected);
+    }
+  });
+
+  it("replaces the file atomically and preserves a symlink to it", async () => {
+    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, "settings"), "PORT=8000\n");
+      fs.linkSync(path.join(dir, "settings"), path.join(dir, "original"));
+      fs.symlinkSync("../settings", path.join(dir, "backend/.env"));
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(fs.lstatSync(path.join(r.dir, "backend/.env")).isSymbolicLink());
+    assert.equal(read(path.join(r.dir, "original")), "PORT=8000\n");
+    assert.equal(read(path.join(r.dir, "settings")), `PORT=8000\nPI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`);
   });
 
   it("keeps the other lines of an existing .env and tightens its permissions to 600", async () => {
@@ -350,7 +385,7 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
   });
 
   it("saves nothing when the check fails", async () => {
-    const r = await setup([SECRET, "42", "y"], { FAKE_PREVIEW_STEPS: JSON.stringify(["simulation_failed"]) });
+    const r = await setup([SECRET, "42", "y"], { FAKE_COUNT_STEPS: JSON.stringify(["simulation_failed"]) });
     assert.equal(r.code, 1);
     assert.match(r.out, /Not saved/);
     assert.equal(read(path.join(r.dir, "backend/.env")), null);
@@ -406,6 +441,17 @@ describe("Docker: docker/processes.config.js", () => {
     const compose = fs.readFileSync(path.join(BACKEND, "../docker-compose.yml"), "utf8");
     const grace = Number(compose.match(/^\s*stop_grace_period: (\d+)s$/m)?.[1]);
     assert.ok(grace * 1000 > job.kill_timeout, `stop_grace_period ${grace}s`);
+  });
+
+  it("requires an explicit submit mode to enable Docker submissions", () => {
+    for (const [configured, expected] of [[undefined, "simulate"], [" ", "simulate"], [" submit ", "submit"]]) {
+      const job = apps({
+        PI_SUBSCRIPTION_SERVICE_ID: "7",
+        PI_MERCHANT_SECRET: SECRET,
+        SUBSCRIPTION_PROCESS_MODE: configured,
+      }).find((app) => app.name === "process-subscriptions");
+      assert.equal(job.env.SUBSCRIPTION_PROCESS_MODE, expected);
+    }
   });
 
   for (const env of [

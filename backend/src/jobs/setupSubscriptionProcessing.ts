@@ -50,22 +50,38 @@ function createPrompter() {
 // Sets KEY=value in an env file, keeping every other line as it is. A new backend/.env starts from .env.example
 // (the root .env is only ever updated, never created here).
 function saveToEnvFile(file: string, values: Record<string, string>) {
-  const source = fs.existsSync(file) ? file : BACKEND_ENV_EXAMPLE;
+  const existing = fs.existsSync(file);
+  const destination = existing ? fs.realpathSync(file) : file;
+  const source = existing ? destination : BACKEND_ENV_EXAMPLE;
   let text = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
-  for (const [key, value] of Object.entries(values)) {
-    // Replace the first KEY= line and drop any later duplicate, which dotenv would otherwise read instead.
-    let found = false;
-    text = text.replace(new RegExp(`^${key}=.*(?:\n|$)`, "gm"), (match) => {
-      if (found) return "";
-      found = true;
-      return `${key}=${value}${match.endsWith("\n") ? "\n" : ""}`;
-    });
-    if (!found) text += `${text && !text.endsWith("\n") ? "\n" : ""}${key}=${value}\n`;
+  const remaining = new Map(Object.entries(values));
+  // Recognize dotenv assignments, including quoted multiline values, so a line inside another setting's
+  // value is left alone. Rewrite the first assignment for each target key and remove later duplicates.
+  const assignments =
+    /^[ \t]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=[ \t]*|:[ \t]+)(?:"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`|[^#\r\n]*)[ \t]*(?:#[^\r\n]*)?(\r\n|\n|\r|$)/gm;
+  text = text.replace(assignments, (match, key: string, newline: string) => {
+    if (!Object.prototype.hasOwnProperty.call(values, key)) return match;
+    const value = remaining.get(key);
+    remaining.delete(key);
+    return value === undefined ? "" : `${key}=${value}${newline}`;
+  });
+  const newline = text.match(/\r\n|\n|\r/)?.[0] ?? "\n";
+  for (const key of Object.keys(values)) {
+    const value = remaining.get(key);
+    if (value !== undefined) {
+      text += `${text && !/[\r\n]$/.test(text) ? newline : ""}${key}=${value}${newline}`;
+    }
   }
-  // Tighten an existing .env before the secret goes in, so it is never readable by others, even briefly. (The
-  // mode given to writeFileSync only applies to a new file.)
-  if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
-  fs.writeFileSync(file, text, { mode: 0o600 });
+
+  // Write privately, then replace the file in one rename so a reader always sees a complete set of settings.
+  const temporaryDirectory = fs.mkdtempSync(path.join(path.dirname(destination), ".env."));
+  const temporaryFile = path.join(temporaryDirectory, ".env");
+  try {
+    fs.writeFileSync(temporaryFile, text, { mode: 0o600 });
+    fs.renameSync(temporaryFile, destination);
+  } finally {
+    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
 }
 
 async function main(): Promise<number> {
@@ -80,7 +96,7 @@ async function main(): Promise<number> {
 
     console.log("\nChecking on Pi Testnet (nothing is sent)...");
     try {
-      const preview = await SmartContract.Subscription.process(merchantSecret, serviceId, 0, 1, { mode: "simulate" });
+      const preview = await SmartContract.Subscription.process(merchantSecret, serviceId, 0, 0, { mode: "simulate" });
       console.log(`OK: this wallet owns service ${serviceId}, which has ${preview.total} subscription(s).`);
     } catch (err) {
       console.log(`Not saved. ${err instanceof PiSubscriptionError ? `${err.code}: ${err.message}` : String(err)}`);
