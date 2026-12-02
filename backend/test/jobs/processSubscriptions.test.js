@@ -365,8 +365,8 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     );
   });
 
-  it("updates spaced, exported and quoted assignments without touching an unrelated multiline value", async () => {
-    const unrelated = "MESSAGE='first line\r\nPI_SUBSCRIPTION_SERVICE_ID=keep this text\r\nlast line'\r\n";
+  it("preserves a UTF-8 BOM and unrelated multiline values while updating dotenv assignments", async () => {
+    const unrelated = "\uFEFFMESSAGE='first line\r\nPI_MERCHANT_SECRET=keep this text\r\nlast line'\r\n";
     const r = await setup([SECRET, "42", "y"], {}, (dir) => {
       const original = unrelated + [
         "  export PI_SUBSCRIPTION_SERVICE_ID = '1' # old id",
@@ -383,6 +383,20 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     for (const file of [".env", "backend/.env"]) {
       assert.equal(read(path.join(r.dir, file)), expected);
     }
+  });
+
+  it("disables terminal echo for the seed even when stdout is piped", async () => {
+    const r = await setup([SECRET, "42", "n"], { NODE_OPTIONS: "--require ./terminal-stdin.js" }, (dir) => {
+      // Model a TTY input without needing a platform-specific command to allocate a pseudo-terminal.
+      fs.writeFileSync(path.join(dir, "terminal-stdin.js"), `
+        process.stdin.isTTY = true;
+        process.stdin.setRawMode = (enabled) => console.error(enabled ? "raw mode on" : "raw mode off");
+      `);
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /raw mode on/);
+    assert.match(r.out, /raw mode off/);
+    assert.ok(!r.out.includes(SECRET), "the secret is never printed");
   });
 
   it("replaces the file atomically and preserves a symlink to it", async () => {

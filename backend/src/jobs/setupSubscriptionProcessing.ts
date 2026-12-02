@@ -14,7 +14,13 @@ const DOCKER_ENV = path.resolve(__dirname, "../../../.env");
 // Reads answers one line at a time. Works when typing and when the answers are piped in.
 function createPrompter() {
   // No history, so the hidden secret can't be brought back with the Up arrow at the next question.
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, historySize: 0 });
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    // Readline normally checks stdout. Raw mode has to follow stdin to prevent the terminal from echoing the seed.
+    terminal: process.stdin.isTTY === true,
+    historySize: 0,
+  });
   const lines = rl[Symbol.asyncIterator]();
   // Hide what's typed for the secret: it never appears on screen. The question is readline's prompt, so it stays
   // on screen when readline redraws the line (for example after Backspace).
@@ -54,6 +60,8 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
   const destination = existing ? fs.realpathSync(file) : file;
   const source = existing ? destination : BACKEND_ENV_EXAMPLE;
   let text = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  text = text.slice(bom.length);
   const remaining = new Map(Object.entries(values));
   // Recognize dotenv assignments, including quoted multiline values, so a line inside another setting's
   // value is left alone. Rewrite the first assignment for each target key and remove later duplicates.
@@ -77,7 +85,7 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
   const temporaryDirectory = fs.mkdtempSync(path.join(path.dirname(destination), ".env."));
   const temporaryFile = path.join(temporaryDirectory, ".env");
   try {
-    fs.writeFileSync(temporaryFile, text, { mode: 0o600 });
+    fs.writeFileSync(temporaryFile, bom + text, { mode: 0o600 });
     fs.renameSync(temporaryFile, destination);
   } finally {
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
@@ -117,7 +125,7 @@ async function main(): Promise<number> {
       if (fs.existsSync(DOCKER_ENV)) {
         saveToEnvFile(DOCKER_ENV, values);
         console.log(`Saved to ${dockerEnv}. Restart with: docker-compose up -d --build backend`);
-        console.log("Docker only previews until you also set SUBSCRIPTION_PROCESS_MODE=submit there.");
+        console.log("Set SUBSCRIPTION_PROCESS_MODE=simulate for a preview, or submit to collect renewals.");
       } else {
         // The Docker deployment needs the rest of the root .env too (database, session secret, URLs).
         console.log(

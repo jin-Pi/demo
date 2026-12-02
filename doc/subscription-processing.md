@@ -115,8 +115,8 @@ PI_MERCHANT_SECRET=S...
 PI_SUBSCRIPTION_SERVICE_ID=<your service id>
 # optional, minutes between runs:
 SUBSCRIPTION_PROCESS_EVERY_MINUTES=60
-# the Docker deployment only previews until you set this:
-SUBSCRIPTION_PROCESS_MODE=submit
+# preview before enabling submissions:
+SUBSCRIPTION_PROCESS_MODE=simulate
 ```
 
 Then rebuild and restart the backend: `docker-compose up -d --build backend`. The job runs once when the
@@ -124,8 +124,8 @@ container starts, then `SUBSCRIPTION_PROCESS_EVERY_MINUTES` after each run ends.
 `PI_MERCHANT_SECRET` is empty. Read its output with `docker-compose logs backend`; a run that fails also logs a
 `RUN FAILED` line to stderr, which you can alert on.
 
-Without `SUBSCRIPTION_PROCESS_MODE=submit` the job only previews: start that way, check the logs, then set
-`submit` and run `docker-compose up -d backend` again.
+Check the preview logs, then change `SUBSCRIPTION_PROCESS_MODE` to `submit` and run
+`docker-compose up -d backend` again. A value exported in the shell takes precedence over the root `.env`.
 
 **The secret is in the whole backend container.** Docker passes `PI_MERCHANT_SECRET` to the backend
 container, so the API processes can read it too, and anyone who can run `docker inspect` on the host can see
