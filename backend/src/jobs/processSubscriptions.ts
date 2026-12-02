@@ -104,11 +104,9 @@ async function run(settings: Settings): Promise<boolean> {
   const started = Date.now();
   log(`Processing service ${serviceId} (mode ${mode}, batch size ${batchSize})`);
 
-  // A free preview of the first batch tells us how many subscriptions there are to page through.
-  const preview = await previewFirstBatch(settings);
-  // Each batch reports the service's current total, so a subscription added during the run is still reached.
-  // (One removed during the run can shift a subscription past the offset already done; the next run gets it.)
-  let total = preview.total;
+  // How many subscriptions there are to page through, from a free simulation that covers none of them (limit 0),
+  // so no single batch's problem can keep the run from reaching the others.
+  let total = await countSubscriptions(settings);
   if (total === 0) {
     log("The service has no subscriptions. Nothing to do.");
     return true;
@@ -117,8 +115,10 @@ async function run(settings: Settings): Promise<boolean> {
   const totals: Totals = { charged: 0, failed: 0, skipped: 0 };
   let failedBatches = 0;
 
+  // Each batch reports the service's current total, so a subscription added during the run is still reached.
+  // (One removed during the run can shift a subscription past the offset already done; the next run gets it.)
   for (let offset = 0; offset < total; offset += batchSize) {
-    const outcome = await runBatch(settings, offset, total, offset === 0 ? preview : undefined);
+    const outcome = await runBatch(settings, offset, total);
     if (outcome === "stop" || outcome === "failed") {
       failedBatches += 1;
       if (outcome === "stop") break;
@@ -138,18 +138,12 @@ async function run(settings: Settings): Promise<boolean> {
 }
 
 // Runs the batch starting at offset, trying it once more when that's safe (see onFailure). Returns what it did,
-// or "failed", or "stop" when the run must end here. preview is this batch's simulation, when there already is one.
-async function runBatch(
-  settings: Settings,
-  offset: number,
-  total: number,
-  preview?: BatchResult,
-): Promise<BatchResult | "failed" | "stop"> {
+// or "failed", or "stop" when the run must end here.
+async function runBatch(settings: Settings, offset: number, total: number): Promise<BatchResult | "failed" | "stop"> {
   const range = `[${offset}, ${Math.min(offset + settings.batchSize, total)})`;
   for (let attempt = 1; ; attempt += 1) {
     try {
-      // A retry simulates again: the preview may be out of date by then.
-      const result = await processBatch(settings, offset, range, attempt === 1 ? preview : undefined);
+      const result = await processBatch(settings, offset, range);
       exitIfStopRequested();
       return result;
     } catch (err) {
@@ -175,32 +169,28 @@ async function runBatch(
   }
 }
 
-function simulateBatch({ merchantSecret, serviceId, batchSize }: Settings, offset: number): Promise<BatchResult> {
-  return SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, { mode: "simulate" });
+function simulate({ merchantSecret, serviceId }: Settings, offset: number, limit: number): Promise<BatchResult> {
+  return SmartContract.Subscription.process(merchantSecret, serviceId, offset, limit, { mode: "simulate" });
 }
 
-// The preview sends nothing, so after a failed RPC request it's simply tried once more.
-async function previewFirstBatch(settings: Settings) {
+// The service's subscription count. It sends nothing, so after a failed RPC request it's simply tried once more.
+// Any other failure (e.g. a wrong service id, or a wallet that doesn't own it) concerns every batch: the run fails.
+async function countSubscriptions(settings: Settings): Promise<number> {
   try {
-    return await simulateBatch(settings, 0);
+    return (await simulate(settings, 0, 0)).total;
   } catch (err) {
     if (!(err instanceof PiSubscriptionError && err.code === "rpc_error")) throw err;
-    log(`Preview FAILED: ${describeError(err)}. Retrying in ${RETRY_DELAY_MS / 1000}s...`);
+    log(`Counting subscriptions FAILED: ${describeError(err)}. Retrying in ${RETRY_DELAY_MS / 1000}s...`);
     await sleep(RETRY_DELAY_MS);
-    return simulateBatch(settings, 0);
+    return (await simulate(settings, 0, 0)).total;
   }
 }
 
 // Runs one batch and logs what it did. It's simulated first (free); in submit mode it's only sent when the
 // simulation would charge someone or turn someone's auto-renew off, so a batch with nothing due costs no fee.
-async function processBatch(
-  settings: Settings,
-  offset: number,
-  range: string,
-  preview?: BatchResult,
-): Promise<BatchResult> {
+async function processBatch(settings: Settings, offset: number, range: string): Promise<BatchResult> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;
-  const simulated = preview ?? (await simulateBatch(settings, offset));
+  const simulated = await simulate(settings, offset, batchSize);
   if (mode === "simulate") return logBatch(range, mode, simulated);
   if (simulated.charged === 0 && simulated.failed === 0) {
     log(`${range} nothing due: skipped ${simulated.skipped} (not sent, no fee)`);

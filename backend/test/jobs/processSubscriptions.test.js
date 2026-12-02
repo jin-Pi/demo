@@ -138,17 +138,47 @@ describe("processSubscriptions: what happens when a batch fails", { concurrency:
     assert.match(r.out, /charged 3, failed 0, skipped 38 of 41/);
   });
 
-  it("retries the first preview once after an RPC error", async () => {
-    const r = await job({}, { env: { FAKE_PREVIEW_STEPS: JSON.stringify(["rpc_error", "ok"]) } });
+  it("retries counting the subscriptions once after an RPC error", async () => {
+    const r = await job({}, { env: { FAKE_COUNT_STEPS: JSON.stringify(["rpc_error", "ok"]) } });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.count("FAKE count"), 2);
+    assert.match(r.out, /0 batch\(es\) failed/);
+  });
+
+  it("fails the run when the subscriptions can't be counted (e.g. a service the wallet doesn't own)", async () => {
+    const r = await job({}, { env: { FAKE_COUNT_STEPS: JSON.stringify(["simulation_failed"]) } });
+    assert.equal(r.code, 1);
+    assert.equal(r.count("FAKE count"), 1);
+    assert.equal(r.count("FAKE simulate"), 0);
+    assert.equal(r.count("FAKE submit"), 0);
+  });
+
+  // The first batch is a batch like any other: its failing simulation can't keep the run from the batches after it.
+  for (const failure of ["state_archived", "simulation_failed"]) {
+    it(`skips a first batch whose simulation fails with ${failure} and still runs the rest`, async () => {
+      const r = await job({}, { env: { FAKE_PREVIEW_STEPS: JSON.stringify([failure, "ok"]), FAKE_TOTAL: "40" } });
+      assert.equal(r.code, 1);
+      assert.match(r.out, new RegExp(`\\[0, 20\\) FAILED: ${failure}`));
+      assert.equal(r.count("FAKE submit 0"), 0);
+      assert.equal(r.count("FAKE submit 20 ok"), 1);
+      assert.match(r.out, /charged 1, failed 0, skipped 19 of 40 subscription\(s\); 1 batch\(es\) failed/);
+    });
+  }
+
+  it("retries a first batch whose simulation hit an RPC error, like any other batch", async () => {
+    const r = await job({}, { env: { FAKE_PREVIEW_STEPS: JSON.stringify(["rpc_error", "ok", "ok"]) } });
     assert.equal(r.code, 0, r.out);
     assert.equal(r.count("FAKE simulate 0"), 2);
+    assert.equal(r.count("retrying in 5s"), 1);
+    assert.equal(r.count("FAKE submit 0 ok"), 1);
   });
 });
 
 describe("processSubscriptions: modes and settings", { concurrency: true }, () => {
-  it("--simulate previews every batch, reusing the first preview, and sends nothing", async () => {
+  it("--simulate counts the subscriptions, previews every batch once, and sends nothing", async () => {
     const r = await job({}, { args: ["--simulate"] });
     assert.equal(r.code, 0, r.out);
+    assert.equal(r.count("FAKE count"), 1);
     assert.equal(r.count("FAKE simulate"), 2);
     assert.equal(r.count("FAKE submit"), 0);
     assert.match(r.out, /would charge 2, failed 0, skipped 38 of 40/);

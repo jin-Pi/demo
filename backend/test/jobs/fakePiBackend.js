@@ -3,7 +3,8 @@
 // FAKE_STEPS (JSON) scripts what each submit does, per batch offset: "ok", or an error code with an optional
 // detail after a colon (e.g. "transaction_not_confirmed:NOT_FOUND"). A "retried/" prefix sets firstAttempt, as
 // pi-backend does after its own retry. A missing step fails the test run.
-// FAKE_PREVIEW_STEPS scripts the simulate calls the same way, in call order (default: always "ok").
+// FAKE_PREVIEW_STEPS scripts the simulate calls the same way, in call order (default: always "ok"), and
+// FAKE_COUNT_STEPS the simulate calls with limit 0, which the job uses to count the subscriptions.
 // Every batch has one subscription due, except the offsets in FAKE_NOTHING_DUE (JSON array).
 // FAKE_TOTAL is the service's subscription count; FAKE_TOTAL_LATER, if set, is what every call after the first
 // reports (a subscription added or removed during the run).
@@ -24,10 +25,12 @@ const TOTAL_LATER = Number(process.env.FAKE_TOTAL_LATER ?? TOTAL);
 const nothingDue = JSON.parse(process.env.FAKE_NOTHING_DUE ?? "[]");
 const steps = JSON.parse(process.env.FAKE_STEPS ?? "{}");
 const previewSteps = JSON.parse(process.env.FAKE_PREVIEW_STEPS ?? "[]");
+const countSteps = JSON.parse(process.env.FAKE_COUNT_STEPS ?? "[]");
 const DELAY_MS = Number(process.env.FAKE_DELAY_MS ?? 0);
 const delay = () => new Promise((resolve) => setTimeout(resolve, DELAY_MS));
 const calls = {};
 let previews = 0;
+let counts = 0;
 let firstCall = true;
 
 function total() {
@@ -43,11 +46,12 @@ function batch(offset, limit, count) {
   return { charged, failed: 0, skipped: size - charged, total: count };
 }
 
-function fail(step, offset, attempt) {
+// A simulation is never sent, so its errors have no txid.
+function fail(step, offset, attempt, simulated = false) {
   const retried = step.startsWith("retried/");
   const [code, ...rest] = step.replace(/^retried\//, "").split(":");
   const detail = rest.length > 0 ? rest.join(":") : undefined;
-  const sent = !["rpc_error", "simulation_failed"].includes(code);
+  const sent = !simulated && !["rpc_error", "simulation_failed"].includes(code);
   throw new PiSubscriptionError(code, {
     detail,
     txid: sent ? `tx${offset}-${attempt}` : undefined,
@@ -60,11 +64,18 @@ const fake = {
   SmartContract: {
     Subscription: {
       async process(_secret, _serviceId, offset, limit, options = {}) {
+        if (options.mode === "simulate" && limit === 0) {
+          const step = countSteps[counts++] ?? "ok";
+          console.log(`FAKE count ${step}`);
+          await delay();
+          if (step !== "ok") fail(step, offset, counts, true);
+          return batch(offset, limit, total());
+        }
         if (options.mode === "simulate") {
           const step = previewSteps[previews++] ?? "ok";
           console.log(`FAKE simulate ${offset} ${step}`);
           await delay();
-          if (step !== "ok") fail(step, offset, previews);
+          if (step !== "ok") fail(step, offset, previews, true);
           return batch(offset, limit, total());
         }
         const attempt = (calls[offset] = (calls[offset] ?? 0) + 1);
