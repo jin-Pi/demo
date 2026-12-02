@@ -100,7 +100,7 @@ When a batch fails, what the job does depends on whether the transaction could h
 Running the job again is otherwise safe, because the contract only charges subscriptions that are due.
 
 If the job is stopped (Ctrl-C, or the container stopping) while a batch is being sent, it waits for that call to
-finish and logs its txid before it stops. Stop it again to exit right away; the log then says which batch was in
+finish (at most about 4 minutes) and logs its txid before it stops. The Docker deployment allows for that wait. Stop it again to exit right away; the log then says which batch was in
 flight, and its transaction may still land.
 
 ## Schedule it

@@ -384,8 +384,12 @@ describe("Docker: docker/processes.config.js", () => {
     );
     assert.equal(job.args, "--start");
     assert.equal(job.cron_restart, undefined);
-    // Long enough for a batch being sent to finish when the container stops.
-    assert.ok(job.kill_timeout >= 200_000);
+    // Long enough for a batch being sent to finish when the container stops (about 221 s at most, see the config),
+    // and docker-compose.yml waits longer still, so Docker doesn't kill PM2 before PM2 gives up on the job.
+    assert.ok(job.kill_timeout >= 240_000, `kill_timeout ${job.kill_timeout}`);
+    const compose = fs.readFileSync(path.join(BACKEND, "../docker-compose.yml"), "utf8");
+    const grace = Number(compose.match(/^\s*stop_grace_period: (\d+)s$/m)?.[1]);
+    assert.ok(grace * 1000 > job.kill_timeout, `stop_grace_period ${grace}s`);
   });
 
   for (const env of [

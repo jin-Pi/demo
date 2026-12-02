@@ -26,8 +26,9 @@ services:
 
   backend:
     build: ./backend
-    # Lets the subscription job finish a batch it is sending when the container stops (see processes.config.js).
-    stop_grace_period: 210s
+    # Lets the subscription job finish a batch it is sending when the container stops. Keep it longer than
+    # kill_timeout in backend/docker/processes.config.js (240 s), which explains the numbers.
+    stop_grace_period: 250s
     ports:
       - "8000:8000"
     environment:

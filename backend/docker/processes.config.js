@@ -21,8 +21,10 @@ const apps = [{
 // in production, run the job in a container of its own that is the only one given the secret.
 //
 // When the container stops in the middle of sending a batch, the job waits for that call to finish so its txid is
-// logged (see processSubscriptions.ts). kill_timeout gives it the time: a call ends within its 180 s validity window
-// plus a few seconds. docker-compose.yml's stop_grace_period allows for it too.
+// logged (see processSubscriptions.ts). kill_timeout gives it the time. With pi-backend 1.0.0's timeouts, a call
+// takes at most about 221 s from the moment it starts: up to 30 s to load the account before the transaction's 180 s
+// validity window is set, then the window, then up to 11 s more of polling for the result (pi-backend's own retry
+// shares that window). 240 s leaves some margin. docker-compose.yml's stop_grace_period must stay longer than this.
 const setting = (name) => (process.env[name] || "").trim();
 
 if (setting("PI_SUBSCRIPTION_SERVICE_ID") && setting("PI_MERCHANT_SECRET")) {
@@ -33,7 +35,7 @@ if (setting("PI_SUBSCRIPTION_SERVICE_ID") && setting("PI_MERCHANT_SECRET")) {
     exec_mode: "fork",
     instances: 1,
     restart_delay: 60_000,
-    kill_timeout: 200_000,
+    kill_timeout: 240_000,
   });
 }
 
