@@ -78,9 +78,10 @@ fees in one run (`pi-backend`'s own retry plus the job's), and nobody is charged
   job by itself, every `SUBSCRIPTION_PROCESS_EVERY_MINUTES`, as a preview until you set
   `SUBSCRIPTION_PROCESS_MODE=submit` in the root `.env`. Logs: `docker-compose logs backend`. The secret is then
   in the whole backend container's environment; see the doc below for running the job on its own.
-- **Without Docker:** keep `yarn subscriptions:start` running (for example with `pm2 start "yarn
-  subscriptions:start"`), or add `yarn process-subscriptions` to your crontab behind a lock (`flock -n`), so a
-  long run never overlaps the next.
+- **Without Docker:** keep one copy running with `--start` under a process manager (for pm2, after `yarn build`:
+  `pm2 start build/jobs/processSubscriptions.js --name process-subscriptions --kill-timeout 240000 -- --start`;
+  not wrapped in yarn, which lets a restart overlap a batch being sent), or add `yarn process-subscriptions` to
+  your crontab behind a lock (`flock -n`), so a long run never overlaps the next.
 - **Only one copy per wallet:** don't run the job on more than one server or container with the same wallet.
   Copies running at once compete for the wallet's sequence number and waste fees.
 

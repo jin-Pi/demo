@@ -145,9 +145,20 @@ at once build transactions on the same sequence number: only one of each pair ca
 fails, and the retries that follow cost fees. Don't run the job in more than one deployed instance (several servers or containers with the
 same `PI_MERCHANT_SECRET`), and don't start it by hand while the scheduled one is running.
 
-The simplest way is to keep one `yarn subscriptions:start` running under a process manager that restarts it,
-for example `pm2 start "yarn subscriptions:start" --name process-subscriptions` or a systemd service. It runs
-the next run only after the previous one ends, so runs never overlap.
+The simplest way is to keep one copy running with `--start` under a process manager that restarts it. It runs
+the next run only after the previous one ends, so runs never overlap. With pm2, build first and start the built
+file with node directly:
+
+```shell
+yarn build
+pm2 start build/jobs/processSubscriptions.js --name process-subscriptions --kill-timeout 240000 -- --start
+```
+
+Don't wrap it in yarn (`pm2 start "yarn subscriptions:start"`): yarn exits as soon as pm2 stops it, so pm2
+doesn't wait for a batch that is being sent. A `pm2 restart` then starts a second copy while the first is still
+sending, and the first copy's last lines (its txid) are lost. `--kill-timeout 240000` gives a batch that is being
+sent time to finish; pm2's default (1.6 seconds) kills the job mid-batch. With systemd, set `TimeoutStopSec=250`
+for the same reason (the default is 90 seconds).
 
 To use cron instead (`crontab -e`), make the line exclusive, so a run that is still going when the next one is
 due makes cron skip that one instead of starting a second copy. On Linux, `flock -n` does that. This line runs
