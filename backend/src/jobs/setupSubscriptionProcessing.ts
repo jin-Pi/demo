@@ -85,7 +85,7 @@ function writeSetupFile(merchantSecret: string, serviceId: string) {
   try {
     const fd = fs.openSync(temporaryFile, "wx", 0o600);
     try {
-      fs.writeSync(fd, text);
+      fs.writeFileSync(fd, Buffer.from(text));
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -96,9 +96,9 @@ function writeSetupFile(merchantSecret: string, serviceId: string) {
   }
 }
 
-// Earlier versions saved these settings in backend/.env or the root .env. Point out leftovers without reading
-// out their values or editing those files.
-function leftoverFiles(): string[] {
+// Earlier versions saved these settings in backend/.env or the root .env. A line match can also be part of a
+// quoted multiline value, so use it only to identify files the user can check.
+function filesWithPossibleLeftovers(): string[] {
   const names = SETTING_NAMES.join("|");
   const assignment = new RegExp(String.raw`^[ \t]*(?:export[ \t]+)?(?:${names})[ \t]*[=:][ \t]*\S`, "m");
   return [path.join(BACKEND, ".env"), path.join(REPOSITORY_ROOT, ".env")]
@@ -145,10 +145,10 @@ async function main(): Promise<number> {
 
     writeSetupFile(merchantSecret, serviceId);
     console.log(`Saved to ${path.relative(process.cwd(), SETUP_FILE)} (only you can read it).`);
-    for (const file of leftoverFiles()) {
+    for (const file of filesWithPossibleLeftovers()) {
       console.log(
-        `Note: ${file} still sets PI_MERCHANT_SECRET or PI_SUBSCRIPTION_SERVICE_ID, probably from an earlier ` +
-          "setup. Remove those lines from it: setup no longer uses them.",
+        `Note: Check ${file} for standalone PI_MERCHANT_SECRET or PI_SUBSCRIPTION_SERVICE_ID assignments ` +
+          "from an earlier setup. Remove them if present.",
       );
     }
 

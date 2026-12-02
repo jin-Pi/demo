@@ -62,7 +62,7 @@ Both ways of running the job read it:
   needs Docker Compose 2.24 or later). Put the optional settings in the root `.env`.
 
 **Upgrading from an earlier version of this job:** if you saved the two settings in `backend/.env` or the root
-`.env` before, remove those lines and run `yarn subscriptions:setup` again (setup points out any it finds). The
+`.env` before, remove those assignments and run `yarn subscriptions:setup` again (setup flags possible leftovers). The
 Docker deployment no longer reads them from the root `.env`, so the job isn't scheduled until the new file exists.
 
 The merchant wallet pays the transaction fees, so keep it funded. Each batch is simulated first (free) and only

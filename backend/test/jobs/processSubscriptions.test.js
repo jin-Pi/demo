@@ -414,6 +414,38 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     );
   });
 
+  it("keeps the existing settings when a short write is followed by a write error", async () => {
+    const old = `PI_MERCHANT_SECRET=S${"B".repeat(55)}\nPI_SUBSCRIPTION_SERVICE_ID=7\n`;
+    const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./limit-settings-write.js" }, (dir) => {
+      fs.writeFileSync(setupFile(dir), old, { mode: 0o600 });
+      fs.writeFileSync(path.join(dir, "limit-settings-write.js"), `
+        const fs = require("node:fs");
+        const open = fs.openSync;
+        const write = fs.writeSync;
+        let settingsFd;
+        let partialWrite = false;
+        fs.openSync = (file, flags, ...args) => {
+          const fd = open(file, flags, ...args);
+          if (flags === "wx" && typeof file === "string" && file.endsWith("/settings")) settingsFd = fd;
+          return fd;
+        };
+        fs.writeSync = (fd, data, ...args) => {
+          if (fd !== settingsFd) return write(fd, data, ...args);
+          if (partialWrite) throw new Error("Simulated settings write failure");
+          partialWrite = true;
+          return write(fd, Buffer.from(data).subarray(0, 64));
+        };
+      `);
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Simulated settings write failure/);
+    assert.doesNotMatch(r.out, /Saved to/);
+    assert.equal(read(setupFile(r.dir)), old);
+    assert.deepEqual(fs.readdirSync(path.dirname(setupFile(r.dir))).filter((name) => name.startsWith(".env")), [
+      ".env.subscriptions",
+    ]);
+  });
+
   it("refuses to replace a symlink and leaves it and its target alone", async () => {
     const r = await setup([SECRET, "42"], {}, (dir) => {
       fs.writeFileSync(path.join(dir, "backend/settings"), "PORT=8000\n");
@@ -434,10 +466,20 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     });
     assert.equal(r.code, 0, r.out);
     assert.equal(r.count("Note:"), 2, r.out);
-    assert.match(r.out, /Note: \.env still sets/);
-    assert.match(r.out, /Note: backend[/\\]\.env still sets/);
+    assert.match(r.out, /Note: Check \.env for standalone/);
+    assert.match(r.out, /Note: Check backend[/\\]\.env for standalone/);
     assert.equal(read(path.join(r.dir, ".env")), `MONGODB_PASSWORD=x\nPI_MERCHANT_SECRET=${old}\n`);
     assert.ok(!r.out.includes(old) && !r.out.includes(SECRET), "no seed is printed");
+  });
+
+  it("describes a matching line in a multiline value as a possible leftover", async () => {
+    const rootEnv = "MONGODB_PASSWORD='first line\nPI_SUBSCRIPTION_SERVICE_ID=7\nlast line'\n";
+    const r = await setup([SECRET, "42"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, ".env"), rootEnv);
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Check \.env for standalone .* assignments from an earlier setup/);
+    assert.equal(read(path.join(r.dir, ".env")), rootEnv);
   });
 
   it("disables terminal echo for the seed even when stdout is piped", async () => {
