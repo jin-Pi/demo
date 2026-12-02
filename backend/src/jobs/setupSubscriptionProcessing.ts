@@ -78,12 +78,20 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
   let text = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   text = text.slice(bom.length);
-  const before = dotenv.parse(text);
-  const remaining = new Map(Object.entries(values));
   // Recognize dotenv assignments, including quoted multiline values, so a line inside another setting's
   // value is left alone. Rewrite the first assignment for each target key and remove later duplicates.
-  const assignments =
-    /^[ \t]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=[ \t]*|:[ \t]+)(?:"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`|[^#\r\n]*)[ \t]*(?:#[^\r\n]*)?(\r\n|\n|\r|$)/gm;
+  const isComposeEnv = file === DOCKER_ENV;
+  const keyPattern = isComposeEnv ? /[\w.[\]-]+/ : /[\w.-]+/;
+  const valuePattern = /(?:[ \t]*=[ \t]*|:[ \t]+)(?:"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`|[^#\r\n]*)[ \t]*(?:#[^\r\n]*)?(\r\n|\n|\r|$)/;
+  const assignments = new RegExp(`${/^[ \t]*(?:export[ \t]+)?/.source}(${keyPattern.source})${valuePattern.source}`, "gm");
+
+  // Compose supports brackets in names. Remove those preserved assignments from the text passed to dotenv,
+  // where their multiline contents could otherwise be mistaken for top-level settings.
+  const parse = (content: string) => dotenv.parse(isComposeEnv
+    ? content.replace(assignments, (match, key: string) => /[\[\]]/.test(key) ? "" : match)
+    : content);
+  const before = parse(text);
+  const remaining = new Map(Object.entries(values));
   text = text.replace(assignments, (match, key: string, newline: string) => {
     if (!Object.prototype.hasOwnProperty.call(values, key)) return match;
     const value = remaining.get(key);
@@ -100,7 +108,7 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
 
   // A malformed file (for example a quote that is never closed) can pair quotes differently once a quoted old value
   // is replaced, folding the new seed into another setting's value. Save only what dotenv reads back as intended.
-  const after = dotenv.parse(text);
+  const after = parse(text);
   const expected: Record<string, string> = { ...before, ...values };
   const keys = [...Object.keys(expected), ...Object.keys(after)];
   if (keys.some((key) => after[key] !== expected[key])) {

@@ -420,6 +420,19 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     }
   });
 
+  it("keeps the new seed out of multiline Compose settings with bracketed names", async () => {
+    const unrelated = "LABELS[shop]='first line\nPI_MERCHANT_SECRET=keep this text\nlast line'\n";
+    for (const existing of ["", "PI_MERCHANT_SECRET=old\n"]) {
+      const r = await setup([SECRET, "42", "y"], {}, (dir) => {
+        fs.writeFileSync(path.join(dir, ".env"), existing + unrelated);
+      });
+      assert.equal(r.code, 0, r.out);
+      const seed = `PI_MERCHANT_SECRET=${SECRET}\n`;
+      const expected = (existing ? seed + unrelated : unrelated + seed) + "PI_SUBSCRIPTION_SERVICE_ID=42\n";
+      assert.equal(read(path.join(r.dir, ".env")), expected);
+    }
+  });
+
   it("refuses to save when an unclosed quote would fold the new seed into another setting", async () => {
     // dotenv reads SHOP_NAME as `"Bob's shop` here. With the quoted old seed replaced, its quote would close on
     // NOTE's instead, and SHOP_NAME would take in the new seed while PI_MERCHANT_SECRET disappeared.
