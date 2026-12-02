@@ -44,15 +44,19 @@ function describeError(err: unknown): string {
 // renewal that is due when the transaction executes, and a charge that landed (now or later) moves its due date.
 let inFlight: string | undefined;
 let stopRequested: { signal: string; code: number } | undefined;
+let shutdown: Promise<never> | undefined;
 for (const [signal, code] of [
   ["SIGINT", 130],
   ["SIGTERM", 143],
 ] as const) {
   process.on(signal, () => {
-    if (!inFlight) process.exit(code);
-    if (stopRequested) {
-      log(`Stopped during batch ${inFlight} without waiting for it: its transaction may still land.`);
+    if (stopRequested || shutdown) {
+      if (inFlight) log(`Stopped during batch ${inFlight} without waiting for it: its transaction may still land.`);
       process.exit(code);
+    }
+    if (!inFlight) {
+      shutdown = exitAfterLogging(code);
+      return;
     }
     stopRequested = { signal, code };
     log(`${signal}: waiting for batch ${inFlight} to finish before stopping (send it again to stop right away).`);
@@ -143,6 +147,7 @@ async function runBatch(settings: Settings, offset: number): Promise<BatchResult
       await exitIfStopRequested();
       return result;
     } catch (err) {
+      if (shutdown) return shutdown;
       log(`${range} FAILED: ${describeError(err)}`);
       await exitIfStopRequested();
       const next = onFailure(err);
@@ -187,6 +192,7 @@ async function countSubscriptions(settings: Settings): Promise<number> {
 async function processBatch(settings: Settings, offset: number, range: string): Promise<BatchResult> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;
   const simulated = await simulate(settings, offset, batchSize);
+  if (shutdown) return shutdown;
   if (mode === "simulate") return logBatch(range, mode, simulated);
   if (simulated.charged === 0 && simulated.failed === 0) {
     log(`${range} nothing due: skipped ${simulated.skipped} (not sent, no fee)`);

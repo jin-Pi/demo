@@ -286,6 +286,26 @@ describe("processSubscriptions: modes and settings", { concurrency: true }, () =
     }
   });
 
+  it("flushes the previous transaction hash when stopped during the next preview", async () => {
+    const r = await job({}, {
+      env: { NODE_OPTIONS: "--require ./slow-log.js", FAKE_DELAY_MS: "100" },
+      prepare: (dir) => fs.writeFileSync(path.join(dir, "slow-log.js"), `
+        const log = console.log;
+        console.log = (message) => {
+          if (message.includes("txid tx0-1")) process.stdout.cork();
+          log(message);
+          if (message.startsWith("FAKE simulate 20 ")) {
+            process.kill(process.pid, "SIGTERM");
+            setTimeout(() => process.stdout.uncork(), 500);
+          }
+        };
+      `),
+    });
+    assert.equal(r.code, 143, r.out);
+    assert.match(r.out, /txid tx0-1/);
+    assert.equal(r.count("FAKE submit 20"), 0);
+  });
+
   it("a second signal stops it right away, saying which batch was in flight", async () => {
     const r = await job({}, { env: { FAKE_DELAY_MS: "1000" }, stopWhen: ["FAKE submit 0", "waiting for batch"] });
     assert.equal(r.code, 143, r.out);
