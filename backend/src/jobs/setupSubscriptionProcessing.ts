@@ -80,15 +80,16 @@ function saveToEnvFile(file: string, values: Record<string, string>) {
   text = text.slice(bom.length);
   // Recognize dotenv assignments, including quoted multiline values, so a line inside another setting's
   // value is left alone. Rewrite the first assignment for each target key and remove later duplicates.
+  // Compose's names can also have brackets and any Unicode letter or digit (dotenv's are ASCII only).
   const isComposeEnv = file === DOCKER_ENV;
-  const keyPattern = isComposeEnv ? /[\w.[\]-]+/ : /[\w.-]+/;
+  const keyPattern = isComposeEnv ? new RegExp("[\\p{L}\\p{N}_.[\\]-]+", "u") : /[\w.-]+/;
   const valuePattern = /(?:[ \t]*=[ \t]*|:[ \t]+)(?:"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`|[^#\r\n]*)[ \t]*(?:#[^\r\n]*)?(\r\n|\n|\r|$)/;
-  const assignments = new RegExp(`${/^[ \t]*(?:export[ \t]+)?/.source}(${keyPattern.source})${valuePattern.source}`, "gm");
+  const assignments = new RegExp(`${/^[ \t]*(?:export[ \t]+)?/.source}(${keyPattern.source})${valuePattern.source}`, "gmu");
 
-  // Compose supports brackets in names. Remove those preserved assignments from the text passed to dotenv,
+  // Remove assignments whose names only Compose accepts from the text passed to dotenv,
   // where their multiline contents could otherwise be mistaken for top-level settings.
   const parse = (content: string) => dotenv.parse(isComposeEnv
-    ? content.replace(assignments, (match, key: string) => /[\[\]]/.test(key) ? "" : match)
+    ? content.replace(assignments, (match, key: string) => /^[\w.-]+$/.test(key) ? match : "")
     : content);
   const before = parse(text);
   const remaining = new Map(Object.entries(values));

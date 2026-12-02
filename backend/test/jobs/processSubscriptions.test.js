@@ -420,9 +420,10 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     }
   });
 
-  it("keeps the new seed out of multiline Compose settings with bracketed names", async () => {
-    const unrelated = "LABELS[shop]='first line\nPI_MERCHANT_SECRET=keep this text\nlast line'\n";
-    for (const existing of ["", "PI_MERCHANT_SECRET=old\n"]) {
+  it("keeps the new seed out of multiline Compose settings whose names dotenv doesn't accept", async () => {
+    // Compose's names can have brackets and any Unicode letter or digit; the dotenv package's can't.
+    for (const [name, existing] of ["LABELS[shop]", "NOTÉ", "店名"].flatMap((n) => [[n, ""], [n, "PI_MERCHANT_SECRET=old\n"]])) {
+      const unrelated = `${name}='first line\nPI_MERCHANT_SECRET=keep this text\nlast line'\n`;
       const r = await setup([SECRET, "42", "y"], {}, (dir) => {
         fs.writeFileSync(path.join(dir, ".env"), existing + unrelated);
       });
