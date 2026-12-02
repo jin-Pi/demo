@@ -60,26 +60,21 @@ for (const [signal, code] of [
 }
 
 // Called once the batch that was in flight has finished and been logged.
-function exitIfStopRequested() {
+async function exitIfStopRequested() {
   if (!stopRequested) return;
   log(`Stopped by ${stopRequested.signal} after that batch. The next run collects whatever is still due.`);
-  process.exit(stopRequested.code);
+  await exitAfterLogging(stopRequested.code);
 }
 
-// A batch that failed in a way that can't have charged anyone is tried this many times in total.
+// A batch that failed before acceptance or with a confirmed on-chain failure is tried this many times in total.
 const BATCH_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 5000;
 
 // What to do when a batch fails, by whether its transaction could have landed:
-// - "stop": it was sent and may have landed (the outcome is unknown, or the result couldn't be read). Send nothing
-//   more this run; the next run collects whatever is still due, and the contract never charges a renewal twice.
-// - "retry": it most likely didn't land (included but failed, refused by the RPC server, or not found after its
-//   validity window: NOT_FOUND), or an RPC request failed before anything was sent. Try once more.
-//   NOT_FOUND is one RPC server's last answer, so a lagging server (or a clock more than 10 s off) can report it for
-//   a transaction that still lands. Even then the retry can't charge twice. It isn't a resend: it's a new call that
-//   reloads the account and simulates again, so once the first transaction is visible it uses the next sequence
-//   number, and the new simulation usually finds nothing due, so nothing is sent. Whatever is sent, the contract
-//   only charges a renewal that is still due when it executes. The worst case is one more fee.
+// - "stop": the transaction may have landed. The SDK's NOT_FOUND detail can also come from a failed send RPC
+//   request, and a lagging lookup can miss a transaction. Send nothing more this run.
+// - "retry": the transaction was included and failed, was refused by the RPC server, or an RPC request failed
+//   before anything was sent. Try once more.
 // - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch. Also when
 //   pi-backend already retried (firstAttempt is set; it retries the usual on-chain failure, a subscription falling
 //   due mid-call, once itself): that call paid two fees, and retrying here could pay two more. When several
@@ -88,8 +83,7 @@ function onFailure(err: unknown): "stop" | "retry" | "skip" {
   if (!(err instanceof PiSubscriptionError)) return "skip";
   switch (err.code) {
     case "transaction_not_confirmed":
-      if (err.detail !== "NOT_FOUND") return "stop";
-      return err.firstAttempt ? "skip" : "retry";
+      return "stop";
     case "unexpected_response":
       return err.txid ? "stop" : "skip";
     case "transaction_failed":
@@ -120,7 +114,7 @@ async function run(settings: Settings): Promise<boolean> {
   // Each batch reports the service's current total, so a subscription added during the run is still reached.
   // (One removed during the run can shift a subscription past the offset already done; the next run gets it.)
   for (let offset = 0; offset < total; offset += batchSize) {
-    const outcome = await runBatch(settings, offset, total);
+    const outcome = await runBatch(settings, offset);
     if (outcome === "stop" || outcome === "failed") {
       failedBatches += 1;
       if (outcome === "stop") break;
@@ -141,16 +135,16 @@ async function run(settings: Settings): Promise<boolean> {
 
 // Runs the batch starting at offset, trying it once more when that's safe (see onFailure). Returns what it did,
 // or "failed", or "stop" when the run must end here.
-async function runBatch(settings: Settings, offset: number, total: number): Promise<BatchResult | "failed" | "stop"> {
-  const range = `[${offset}, ${Math.min(offset + settings.batchSize, total)})`;
+async function runBatch(settings: Settings, offset: number): Promise<BatchResult | "failed" | "stop"> {
+  const range = `[${offset}, ${offset + settings.batchSize})`;
   for (let attempt = 1; ; attempt += 1) {
     try {
       const result = await processBatch(settings, offset, range);
-      exitIfStopRequested();
+      await exitIfStopRequested();
       return result;
     } catch (err) {
       log(`${range} FAILED: ${describeError(err)}`);
-      exitIfStopRequested();
+      await exitIfStopRequested();
       const next = onFailure(err);
       if (next === "stop") {
         log(
@@ -241,6 +235,15 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Drain logs before explicitly exiting. PM2 pipes stdout and stderr, so process.exit can otherwise
+// drop queued output, including the last transaction hash.
+async function exitAfterLogging(code: number): Promise<never> {
+  await Promise.all(
+    [process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.write("", () => resolve()))),
+  );
+  process.exit(code);
+}
+
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
@@ -264,6 +267,10 @@ async function main(): Promise<number> {
     try {
       if (!(await run(settings))) logError(`RUN FAILED: some batches failed (see above). ${next}`);
     } catch (err) {
+      // The SDK checks the seed checksum and validates the full u64 service ID before making any RPC calls.
+      if (err instanceof PiSubscriptionError && ["invalid_merchant_secret", "invalid_service_id"].includes(err.code)) {
+        throw err;
+      }
       logError(`RUN FAILED: ${describeError(err)}. ${next}`);
     }
     await sleep(everyMinutes * 60 * 1000);
@@ -272,8 +279,8 @@ async function main(): Promise<number> {
 
 // Exit explicitly: under PM2 the IPC channel to the PM2 daemon would otherwise keep the process alive.
 main()
-  .then((code) => process.exit(code))
+  .then(exitAfterLogging)
   .catch((err) => {
-    log(`FAILED: ${describeError(err)}`);
-    process.exit(1);
+    logError(`FAILED: ${describeError(err)}`);
+    return exitAfterLogging(1);
   });

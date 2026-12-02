@@ -19,7 +19,7 @@ yarn install
 
 yarn subscriptions:setup      # 1. once: enter your merchant secret seed and service id
 yarn subscriptions:preview    # 2. see what would be charged (spends nothing)
-yarn subscriptions:start      # 3. start the job: runs now, then every 60 minutes, until Ctrl-C
+yarn subscriptions:start      # 3. run now, then wait 60 minutes after each run, until Ctrl-C
 ```
 
 That's all. `setup` checks on Pi Testnet that the wallet owns the service before saving anything, and saves
@@ -36,9 +36,11 @@ Other commands:
 
 ```text
 [...] [process-subscriptions] Processing service 520 (mode submit, batch size 20)
-[...] [process-subscriptions] [0, 5) charged 5, failed 0, skipped 0 (txid 48f918c3..., ledger 27980714)
+[...] [process-subscriptions] [0, 20) charged 5, failed 0, skipped 0 (txid 48f918c3..., ledger 27980714)
 [...] [process-subscriptions] Done in 5.9s: charged 5, failed 0, skipped 0 of 5 subscription(s); 0 batch(es) failed.
 ```
+
+The range shows the requested offsets. The final batch can contain fewer subscriptions.
 
 - **charged:** renewals collected.
 - **failed:** couldn't charge (low balance, used-up allowance, or more than one period late). The contract
@@ -47,10 +49,9 @@ Other commands:
 
 Running it more often than needed is safe: the contract only charges what is due, so nobody is charged twice.
 
-If a batch fails in a way that can't have charged anyone (the transaction failed, was refused, or expired without
-landing, or an RPC request failed before sending), the job retries it once after 5 seconds, unless `pi-backend`
-already retried it. If the outcome is unknown (the transaction may have landed), it stops that run and logs the
-txid; the next run collects whatever is still due.
+The job retries a confirmed transaction failure, an RPC rejection, or an RPC error before sending once after
+5 seconds, unless `pi-backend` already retried it. If the outcome is unknown, including `NOT_FOUND`, the job
+logs the txid and stops that run. The next run collects whatever is still due.
 
 ## Settings
 
@@ -61,7 +62,7 @@ only if you need to. All of them are in [`subscriptionSettings.ts`](./subscripti
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | required | Secret seed (starts with `S`) of the wallet that owns the service. **Keep it secret.** |
 | `PI_SUBSCRIPTION_SERVICE_ID` | required | Your service's id. |
-| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | Minutes between runs, for `subscriptions:start` and Docker: a whole number from 1 to 35791 (about 24 days). Keep it shorter than your billing period. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | Minutes to wait after a run, for `subscriptions:start` and Docker: a whole number from 1 to 35791 (about 24 days). Allow for the duration of the run when choosing an interval for your billing period. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | `20` | Subscriptions per transaction. |
 | `SUBSCRIPTION_PROCESS_MODE` | `submit` (Docker: `simulate`) | `simulate` previews only and spends nothing. |
 

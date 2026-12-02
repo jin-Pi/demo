@@ -84,15 +84,15 @@ export function readEveryMinutes(flag?: string): number {
   return wholeNumber(
     name,
     text,
-    DEFAULTS.everyMinutes,
+    flag === undefined ? DEFAULTS.everyMinutes : undefined,
     MAX_EVERY_MINUTES,
     " (For more than about 24 days, schedule `yarn subscriptions:run` with cron instead.)",
   );
 }
 
 // A whole number from 1 to max, written in plain digits, or the fallback when the setting is empty.
-function wholeNumber(name: string, text: string, fallback: number, max: number, hint = ""): number {
-  if (!text) return fallback;
+function wholeNumber(name: string, text: string, fallback: number | undefined, max: number, hint = ""): number {
+  if (!text && fallback !== undefined) return fallback;
   const value = Number(text);
   if (!/^\d+$/.test(text) || value < 1 || value > max) {
     throw new Error(`${name} must be a whole number from 1 to ${max}, got "${text}".${hint}`);

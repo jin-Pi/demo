@@ -21,7 +21,7 @@ yarn install
 
 yarn subscriptions:setup      # 1. once: enter your merchant secret seed and service id
 yarn subscriptions:preview    # 2. see what would be charged (spends nothing)
-yarn subscriptions:start      # 3. start the job: runs now, then every 60 minutes, until Ctrl-C
+yarn subscriptions:start      # 3. run now, then wait 60 minutes after each run, until Ctrl-C
 ```
 
 `setup` checks on Pi Testnet that the wallet owns the service, then saves both values to `backend/.env`.
@@ -77,24 +77,21 @@ The output has one line per batch, then a summary:
   late). The contract turns auto-renew off for those subscriptions.
 - **skipped**: not due yet, or not auto-renewing.
 
+Each range shows the requested offsets. The summary uses the latest subscription count, which can change
+while the job is paging through the service.
+
 The job exits with status `0` when every batch ran and `1` otherwise.
 
 When a batch fails, what the job does depends on whether the transaction could have landed:
 
-- **It most likely didn't land** (`transaction_failed`: included but failed; `transaction_rejected`: refused by
-  the RPC server; or `transaction_not_confirmed` with detail `NOT_FOUND`: not found once its validity window was
-  over). That changes nothing but the fee, so the job waits 5 seconds and tries the batch once more, then moves
-  on. `NOT_FOUND` is one RPC server's last answer, so a server that lags behind (or a clock more than 10 seconds
-  off) can report it for a transaction that still lands. The retry can't charge anyone twice even then. It is a
-  new call, not a resend: it simulates the batch again, so once the first transaction is visible it usually finds
-  nothing due and sends nothing, and whatever it does send, the contract only charges a renewal that is still due
-  when the transaction executes (each charge moves the renewal's due date). The worst case is one more fee.
-  (`pi-backend` 1.0.0 already retries the most common cause, a subscription falling due in the seconds between
+- **It failed or was refused** (`transaction_failed` or `transaction_rejected`). The job waits 5 seconds, simulates
+  the batch again, and tries it once more if there is still work to do.
+  (`pi-backend` 1.0.0 already retries a common cause, a subscription falling due in the seconds between
   the simulation and the ledger, once by itself. When it did, the error has a `firstAttempt`, and the job doesn't
   retry again: it moves on, and the next run collects that batch.)
-- **It may have landed** (`transaction_not_confirmed` otherwise, or `unexpected_response` with a `txid`). The job
-  stops that run and logs the txid. The next run collects whatever is still due, and the contract never charges a
-  renewal twice, so there's nothing to do unless it keeps happening.
+- **It may have landed** (any `transaction_not_confirmed`, including `NOT_FOUND`, or `unexpected_response` with a
+  `txid`). The job logs the txid and stops that run. An RPC lookup can miss a transaction when the server lags.
+  The next run collects whatever is still due.
 - **It was never sent.** After an RPC error (`rpc_error`, e.g. a timeout), the job retries once after 5 seconds,
   like above. After anything else (for example the contract refusing the call in simulation), it moves on to the
   next batch.
@@ -135,8 +132,8 @@ container, so the API processes can read it too, and anyone who can run `docker 
 it. That's fine for this demo; in production, run the job in a separate container (or on a separate host) that
 is the only one given the secret.
 
-Pick an interval that runs at least once per billing period of your service. The next run only starts after
-the previous one ends, so runs never overlap and a long run is never cut short. If the job exits (for example
+Pick an interval that, with the duration of a run, fits inside your service's billing period. The next run
+starts after the previous one ends and the interval elapses. If the job exits (for example
 over a bad setting), PM2 starts it again after a minute. That holds within one container: if you run several
 backend containers (replicas, or several hosts), give the job's settings to only one of them, or their runs
 will overlap (see [Your own server](#your-own-server)).

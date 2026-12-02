@@ -7,6 +7,7 @@
 // FAKE_PREVIEW_STEPS scripts the simulate calls the same way, in call order (default: always "ok"), and
 // FAKE_COUNT_STEPS the simulate calls with limit 0, which the job uses to count the subscriptions.
 // Every batch has one subscription due, except the offsets in FAKE_NOTHING_DUE (JSON array).
+// Offsets in FAKE_FAILED_CHARGE have one failed charge and no successful charges.
 // FAKE_TOTAL is the service's subscription count; FAKE_TOTAL_LATER, if set, is what every call after the first
 // reports (a subscription added or removed during the run).
 // FAKE_DELAY_MS makes every call take that long (after its FAKE line), like a real network request.
@@ -24,6 +25,7 @@ class PiSubscriptionError extends Error {
 const TOTAL = Number(process.env.FAKE_TOTAL ?? 40);
 const TOTAL_LATER = Number(process.env.FAKE_TOTAL_LATER ?? TOTAL);
 const nothingDue = JSON.parse(process.env.FAKE_NOTHING_DUE ?? "[]");
+const failedCharge = JSON.parse(process.env.FAKE_FAILED_CHARGE ?? "[]");
 const steps = JSON.parse(process.env.FAKE_STEPS ?? "{}");
 const previewSteps = JSON.parse(process.env.FAKE_PREVIEW_STEPS ?? "[]");
 const countSteps = JSON.parse(process.env.FAKE_COUNT_STEPS ?? "[]");
@@ -44,8 +46,9 @@ function total() {
 // What a batch holds: one due subscription unless the offset is in FAKE_NOTHING_DUE.
 function batch(offset, limit, count) {
   const size = Math.max(0, Math.min(limit, count - offset));
-  const charged = nothingDue.includes(offset) ? 0 : Math.min(1, size);
-  return { charged, failed: 0, skipped: size - charged, total: count };
+  const failed = failedCharge.includes(offset) ? Math.min(1, size) : 0;
+  const charged = failed || nothingDue.includes(offset) ? 0 : Math.min(1, size);
+  return { charged, failed, skipped: size - charged - failed, total: count };
 }
 
 // A simulation is never sent, so its errors have no txid.
@@ -93,6 +96,8 @@ const fake = {
         const result = { txid: `tx${offset}-${attempt}`, ledger: 1, result: batch(offset, limit, total()) };
         if (step === `${RETRIED}ok`) return { ...result, firstAttempt: firstAttempt(offset, attempt) };
         if (step !== "ok") fail(step, offset, attempt);
+        // Fill the pipe immediately before the job writes the transaction outcome.
+        if (process.env.FAKE_OUTPUT_BYTES) console.log("X".repeat(Number(process.env.FAKE_OUTPUT_BYTES)));
         return result;
       },
     },
