@@ -55,7 +55,7 @@ export function readSettings(simulate = false): Settings {
     throw new Error("PI_MERCHANT_SECRET must be a secret seed: 56 characters starting with S.");
   }
   if (!/^\d+$/.test(serviceId)) {
-    throw new Error(`PI_SUBSCRIPTION_SERVICE_ID must be a whole number, got "${serviceId}".`);
+    throw new Error("PI_SUBSCRIPTION_SERVICE_ID must be a whole number.");
   }
 
   // pi-backend takes a limit up to 2^32 - 1 (much smaller batches already hit a transaction's resource limits).
@@ -68,7 +68,7 @@ export function readSettings(simulate = false): Settings {
 
   const mode = simulate ? "simulate" : env("SUBSCRIPTION_PROCESS_MODE") || DEFAULTS.mode;
   if (mode !== "submit" && mode !== "simulate") {
-    throw new Error(`SUBSCRIPTION_PROCESS_MODE must be "submit" or "simulate", got "${mode}".`);
+    throw new Error('SUBSCRIPTION_PROCESS_MODE must be "submit" or "simulate".');
   }
 
   return { merchantSecret, serviceId, batchSize, mode };
@@ -95,7 +95,7 @@ function wholeNumber(name: string, text: string, fallback: number | undefined, m
   if (!text && fallback !== undefined) return fallback;
   const value = Number(text);
   if (!/^\d+$/.test(text) || value < 1 || value > max) {
-    throw new Error(`${name} must be a whole number from 1 to ${max}, got "${text}".${hint}`);
+    throw new Error(`${name} must be a whole number from 1 to ${max}.${hint}`);
   }
   return value;
 }

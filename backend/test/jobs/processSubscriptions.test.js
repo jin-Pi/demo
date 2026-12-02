@@ -241,6 +241,21 @@ describe("processSubscriptions: modes and settings", { concurrency: true }, () =
     });
   }
 
+  it("keeps a seed pasted into another setting out of validation logs", async () => {
+    for (const name of [
+      "PI_SUBSCRIPTION_SERVICE_ID",
+      "SUBSCRIPTION_PROCESS_MODE",
+      "SUBSCRIPTION_PROCESS_BATCH_SIZE",
+      "SUBSCRIPTION_PROCESS_EVERY_MINUTES",
+    ]) {
+      const r = await job({}, { args: ["--start"], env: { [name]: SECRET } });
+      assert.equal(r.code, 1);
+      assert.match(r.out, new RegExp(`${name} must be`));
+      assert.ok(!r.out.includes(SECRET), `${name} value was logged`);
+      assert.equal(r.count("FAKE"), 0);
+    }
+  });
+
   for (const code of ["invalid_merchant_secret", "invalid_service_id"]) {
     it(`exits a scheduled job when the SDK reports ${code}`, async () => {
       const r = await job({}, {
@@ -434,14 +449,55 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
 
   it("replaces the file atomically and preserves a symlink to it", async () => {
     const r = await setup([SECRET, "42", "n"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, "settings"), "PORT=8000\n");
-      fs.linkSync(path.join(dir, "settings"), path.join(dir, "original"));
-      fs.symlinkSync("../settings", path.join(dir, "backend/.env"));
+      fs.mkdirSync(path.join(dir, "backend/private"));
+      fs.writeFileSync(path.join(dir, "backend/private/.env"), "PORT=8000\n");
+      fs.linkSync(path.join(dir, "backend/private/.env"), path.join(dir, "original"));
+      fs.symlinkSync("private/.env", path.join(dir, "backend/.env"));
     });
     assert.equal(r.code, 0, r.out);
     assert.ok(fs.lstatSync(path.join(r.dir, "backend/.env")).isSymbolicLink());
     assert.equal(read(path.join(r.dir, "original")), "PORT=8000\n");
-    assert.equal(read(path.join(r.dir, "settings")), `PORT=8000\nPI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`);
+    assert.equal(read(path.join(r.dir, "backend/private/.env")), `PORT=8000\nPI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`);
+  });
+
+  it("refuses to save through a symlink to a repository file with a public name", async () => {
+    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, "backend/settings"), "PORT=8000\n");
+      fs.symlinkSync("settings", path.join(dir, "backend/.env"));
+    });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /Use a file named \.env/);
+    assert.equal(read(path.join(r.dir, "backend/settings")), "PORT=8000\n");
+    assert.ok(fs.lstatSync(path.join(r.dir, "backend/.env")).isSymbolicLink());
+  });
+
+  it("leaves a dangling backend .env symlink in place", async () => {
+    const r = await setup([SECRET, "42", "n"], {}, (dir) => {
+      fs.symlinkSync("missing/.env", path.join(dir, "backend/.env"));
+    });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /backend[/\\]\.env/);
+    assert.equal(fs.readlinkSync(path.join(r.dir, "backend/.env")), "missing/.env");
+  });
+
+  it("cancels without writing settings when Ctrl-C is pressed during the ownership check", async () => {
+    const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./interrupt-check.js" }, (dir) => {
+      fs.writeFileSync(path.join(dir, "backend/.env"), "PORT=8000\n");
+      fs.writeFileSync(path.join(dir, "interrupt-check.js"), `
+        process.stdin.isTTY = true;
+        process.stdin.setRawMode = () => {};
+        const log = console.log;
+        console.log = (message) => {
+          log(message);
+          if (message === "FAKE count ok") {
+            process.stdin.emit("keypress", "\\x03", { ctrl: true, name: "c" });
+          }
+        };
+      `);
+    });
+    assert.match(r.out, /FAKE count ok/);
+    assert.equal(r.code, 130, r.out);
+    assert.equal(read(path.join(r.dir, "backend/.env")), "PORT=8000\n");
   });
 
   it("keeps the other lines of an existing .env and tightens its permissions to 600", async () => {

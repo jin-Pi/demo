@@ -10,7 +10,8 @@ import { SmartContract, PiSubscriptionError } from "pi-backend";
 
 const BACKEND_ENV = path.resolve(__dirname, "../../.env");
 const BACKEND_ENV_EXAMPLE = path.resolve(__dirname, "../../.env.example");
-const DOCKER_ENV = path.resolve(__dirname, "../../../.env");
+const REPOSITORY_ROOT = path.resolve(__dirname, "../../..");
+const DOCKER_ENV = path.join(REPOSITORY_ROOT, ".env");
 
 // Reads answers one line at a time. Works when typing and when the answers are piped in.
 function createPrompter() {
@@ -21,6 +22,11 @@ function createPrompter() {
     // Readline normally checks stdout. Raw mode has to follow stdin to prevent the terminal from echoing the seed.
     terminal: process.stdin.isTTY === true,
     historySize: 0,
+  });
+  // Readline handles Ctrl-C itself in raw mode. Closing alone would let a pending ownership check save later.
+  rl.on("SIGINT", () => {
+    rl.close();
+    process.exit(130);
   });
   const lines = rl[Symbol.asyncIterator]();
   // Hide what's typed for the secret: it never appears on screen. The question is readline's prompt, so it stays
@@ -57,8 +63,17 @@ function createPrompter() {
 // Sets KEY=value in an env file, keeping every other line as it is. A new backend/.env starts from .env.example
 // (the root .env is only ever updated, never created here).
 function saveToEnvFile(file: string, values: Record<string, string>) {
-  const existing = fs.existsSync(file);
+  // A dangling symlink still exists. Let realpath fail instead of replacing the link with a regular file.
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
   const destination = existing ? fs.realpathSync(file) : file;
+  const relative = path.relative(REPOSITORY_ROOT, destination);
+  const outsideRepo = path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`);
+  // Git and Docker ignore files named .env. Following a link to another filename can expose the seed.
+  if (!outsideRepo && path.basename(destination) !== ".env") {
+    throw new Error(
+      `Use a file named .env inside the repository or point ${path.relative(process.cwd(), file)} to a private file outside it.`,
+    );
+  }
   const source = existing ? destination : BACKEND_ENV_EXAMPLE;
   let text = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
