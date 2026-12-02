@@ -1,7 +1,7 @@
 // Tests for the subscription processing job (src/jobs), run against the built code with a fake pi-backend.
 // Run with `yarn test:jobs` (it builds first). Each case runs in its own temporary folder, so your .env files are
 // never read or written.
-const { describe, it } = require("node:test");
+const { after, describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -12,17 +12,21 @@ const BACKEND = path.resolve(__dirname, "../..");
 const FAKE = path.join(__dirname, "fakePiBackend.js");
 const SECRET = "S" + "A".repeat(55);
 
-// A copy of build/ in a temporary backend folder (setup writes ../../.env relative to the built file).
+// A copy of build/ in a temporary backend folder (setup writes ../../.env relative to the built file). Every
+// sandbox is removed once all the tests have run.
+const sandboxes = [];
+after(() => sandboxes.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 function sandbox() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subscription-job-"));
+  sandboxes.push(dir);
   fs.cpSync(path.join(BACKEND, "build"), path.join(dir, "backend", "build"), { recursive: true });
   fs.symlinkSync(path.join(BACKEND, "node_modules"), path.join(dir, "backend", "node_modules"));
   return dir;
 }
 
 // Runs a built job script in a sandbox with the fake pi-backend. Resolves when it exits. It's stopped after
-// stopAfterMs, or with SIGTERM as soon as its output contains stopWhen (a string, or a list of strings: one SIGTERM
-// for each, the first time it appears). prepare(dir) can set up files first. A run that hangs is stopped after
+// stopAfterMs, or with SIGTERM as soon as its output (stdout or stderr) contains stopWhen (a string, or a list of
+// strings: one SIGTERM for each, the first time it appears). prepare(dir) can set up files first. A run that hangs is stopped after
 // 30 s, so it fails the test instead of blocking the suite.
 function run(script, { args = [], env = {}, input, stopAfterMs = 30_000, stopWhen = [], prepare } = {}) {
   const pending = [stopWhen].flat();
@@ -33,14 +37,15 @@ function run(script, { args = [], env = {}, input, stopAfterMs = 30_000, stopWhe
     env: { PATH: process.env.PATH, PI_MERCHANT_SECRET: SECRET, PI_SUBSCRIPTION_SERVICE_ID: "7", ...env },
   });
   let out = "";
-  child.stdout.on("data", (chunk) => {
+  const onOutput = (chunk) => {
     out += chunk;
     while (pending.length > 0 && out.includes(pending[0])) {
       pending.shift();
       child.kill();
     }
-  });
-  child.stderr.on("data", (chunk) => (out += chunk));
+  };
+  child.stdout.on("data", onOutput);
+  child.stderr.on("data", onOutput);
   child.stdin.end(input);
   const timer = setTimeout(() => child.kill(), stopAfterMs);
   return new Promise((resolve) =>
@@ -249,6 +254,8 @@ describe("processSubscriptions: modes and settings", { concurrency: true }, () =
       { args: ["--start"], env: { SUBSCRIPTION_PROCESS_EVERY_MINUTES: "35791" }, stopWhen: "RUN FAILED" },
     );
     assert.match(r.out, /RUN FAILED: some batches failed \(see above\)\. Next run in 35791 minute\(s\)\./);
+    // Still running, waiting for the next run, when stopped (SIGTERM then exits with 143).
+    assert.equal(r.code, 143, r.out);
   });
 
   it("refuses a batch size that isn't a whole number", async () => {
@@ -263,11 +270,13 @@ describe("processSubscriptions: modes and settings", { concurrency: true }, () =
       {
         args: ["--start", "--simulate"],
         env: { SUBSCRIPTION_PROCESS_EVERY_MINUTES: "35791" },
-        stopAfterMs: 1500,
+        stopWhen: "Done in",
       },
     );
     assert.match(r.out, /Running every 35791 minute\(s\)/);
     assert.equal(r.count("Done in"), 1, "one run, then waiting");
+    // Still running, waiting for the next run, when stopped (SIGTERM then exits with 143).
+    assert.equal(r.code, 143, r.out);
   });
 });
 
