@@ -26,6 +26,8 @@ services:
 
   backend:
     build: ./backend
+    # Lets the subscription job finish a batch it is sending when the container stops (see processes.config.js).
+    stop_grace_period: 210s
     ports:
       - "8000:8000"
     environment:
@@ -42,7 +44,8 @@ services:
       PI_SUBSCRIPTION_SERVICE_ID: ${PI_SUBSCRIPTION_SERVICE_ID:-}
       SUBSCRIPTION_PROCESS_EVERY_MINUTES: ${SUBSCRIPTION_PROCESS_EVERY_MINUTES:-}
       SUBSCRIPTION_PROCESS_BATCH_SIZE: ${SUBSCRIPTION_PROCESS_BATCH_SIZE:-}
-      SUBSCRIPTION_PROCESS_MODE: ${SUBSCRIPTION_PROCESS_MODE:-}
+      # Previews only until you set SUBSCRIPTION_PROCESS_MODE=submit (see doc/subscription-processing.md).
+      SUBSCRIPTION_PROCESS_MODE: ${SUBSCRIPTION_PROCESS_MODE:-simulate}
 
   mongo:
     image: mongo:7.0

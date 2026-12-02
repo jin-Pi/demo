@@ -16,6 +16,9 @@
     "subscriptions:start": "tsc && node ./build/jobs/processSubscriptions.js --start",
     "test:jobs": "tsc && node --test test/jobs/*.test.js"
   },
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "dependencies": {
     "axios": "^1.7.9",
     "connect-mongo": "^5.1.0",

@@ -1,3 +1,5 @@
+# pi-backend 1.x needs Node.js 22.12 or later. `yarn install` below refuses an older Node (see "engines" in
+# package.json), so an old cached node:22 image fails the build instead of the app failing at startup.
 FROM node:22-alpine
 
 # Create app directory
