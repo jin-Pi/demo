@@ -85,8 +85,10 @@ When a batch fails, what the job does depends on whether the transaction could h
   the RPC server; or `transaction_not_confirmed` with detail `NOT_FOUND`: not found once its validity window was
   over). That changes nothing but the fee, so the job waits 5 seconds and tries the batch once more, then moves
   on. `NOT_FOUND` is one RPC server's last answer, so a server that lags behind (or a clock more than 10 seconds
-  off) can report it for a transaction that still lands. The retry can't charge anyone twice even then: it uses
-  the same sequence number, so only one of the two transactions can land, and the worst case is one more fee.
+  off) can report it for a transaction that still lands. The retry can't charge anyone twice even then. It is a
+  new call, not a resend: it simulates the batch again, so once the first transaction is visible it usually finds
+  nothing due and sends nothing, and whatever it does send, the contract only charges a renewal that is still due
+  when the transaction executes (each charge moves the renewal's due date). The worst case is one more fee.
   (`pi-backend` 1.0.0 already retries the most common cause, a subscription falling due in the seconds between
   the simulation and the ledger, once by itself. When it did, the error has a `firstAttempt`, and the job doesn't
   retry again: it moves on, and the next run collects that batch.)
@@ -142,8 +144,8 @@ will overlap (see [Your own server](#your-own-server)).
 ### Your own server
 
 **Run one copy of the job per wallet.** Every copy signs with the same merchant wallet, and two copies running
-at once build transactions on the same sequence number: only one of each pair can land, and the other pays its
-fee for nothing. Don't run the job in more than one deployed instance (several servers or containers with the
+at once build transactions on the same sequence number: only one of each pair can land, the other copy's batch
+fails, and the retries that follow cost fees. Don't run the job in more than one deployed instance (several servers or containers with the
 same `PI_MERCHANT_SECRET`), and don't start it by hand while the scheduled one is running.
 
 The simplest way is to keep one `yarn subscriptions:start` running under a process manager that restarts it,

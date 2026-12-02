@@ -40,8 +40,8 @@ function describeError(err: unknown): string {
 
 // The batch being sent, if any. Stopping the job (Ctrl-C, or the container stopping) while a batch is being sent
 // waits for that call to finish, so its txid and outcome are logged instead of only being visible on chain. A
-// second signal stops it right away. Either way the next run can't charge anyone twice: a transaction that landed
-// already moved the renewal's due date, and one still pending uses the same sequence number as the next run's.
+// second signal stops it right away. Either way the next run can't charge anyone twice: the contract only charges a
+// renewal that is due when the transaction executes, and a charge that landed (now or later) moves its due date.
 let inFlight: string | undefined;
 let stopRequested: { signal: string; code: number } | undefined;
 for (const [signal, code] of [
@@ -76,8 +76,10 @@ const RETRY_DELAY_MS = 5000;
 // - "retry": it most likely didn't land (included but failed, refused by the RPC server, or not found after its
 //   validity window: NOT_FOUND), or an RPC request failed before anything was sent. Try once more.
 //   NOT_FOUND is one RPC server's last answer, so a lagging server (or a clock more than 10 s off) can report it for
-//   a transaction that still lands. Even then the retry can't charge twice: it uses the same sequence number, so
-//   only one of the two can land. The worst case is one more fee.
+//   a transaction that still lands. Even then the retry can't charge twice. It isn't a resend: it's a new call that
+//   reloads the account and simulates again, so once the first transaction is visible it uses the next sequence
+//   number, and the new simulation usually finds nothing due, so nothing is sent. Whatever is sent, the contract
+//   only charges a renewal that is still due when it executes. The worst case is one more fee.
 // - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch. Also when
 //   pi-backend already retried (firstAttempt is set; it retries the usual on-chain failure, a subscription falling
 //   due mid-call, once itself): that call paid two fees, and retrying here could pay two more. When several
