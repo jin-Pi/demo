@@ -80,8 +80,8 @@ const RETRY_DELAY_MS = 5000;
 // - "retry": the transaction was included and failed, was refused by the RPC server, or an RPC request failed
 //   before anything was sent. Try once more.
 // - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch. Also when
-//   pi-backend already retried (firstAttempt is set; it retries the usual on-chain failure, a subscription falling
-//   due mid-call, once itself): that call paid two fees, and retrying here could pay two more. When several
+//   pi-backend already retried (firstAttempt is set; it retries some on-chain failures once itself): that call
+//   may have paid two fees, and retrying here could pay two more. When several
 //   renewals fall due seconds apart, its retry can hit the next one; the next run collects the batch.
 function onFailure(err: unknown): "stop" | "retry" | "skip" {
   if (!(err instanceof PiSubscriptionError)) return "skip";
