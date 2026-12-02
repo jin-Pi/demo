@@ -9,6 +9,7 @@
 //   SUBSCRIPTION_PROCESS_EVERY_MINUTES    60             minutes between runs (`yarn subscriptions:start`, and Docker)
 //   SUBSCRIPTION_PROCESS_BATCH_SIZE       20             subscriptions per transaction
 //   SUBSCRIPTION_PROCESS_MODE             submit         "submit" sends transactions, "simulate" only previews
+//                                                        (docker-compose.yml defaults it to "simulate")
 
 import dotenv from "dotenv";
 import path from "path";

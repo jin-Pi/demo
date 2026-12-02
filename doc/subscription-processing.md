@@ -40,12 +40,16 @@ service and wallet.
 | `PI_SUBSCRIPTION_SERVICE_ID` | yes | Your service's id on the Subscription contract. |
 | `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | Minutes between runs, for `yarn subscriptions:start` and the Docker deployment: a whole number from 1 to 35791 (about 24 days). Default `60`. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
-| `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. |
+| `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. The Docker deployment defaults to `simulate`: set `submit` there to start collecting. |
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
 environment variable or your `.env` file on the server, never in the code, a commit or the frontend.
 
-The merchant wallet pays the transaction fees (about 0.01–0.02 Pi per batch on Pi Testnet), so keep it funded.
+The merchant wallet pays the transaction fees, so keep it funded. Each batch is simulated first (free) and only
+sent when something in it is due, so a batch with nothing due costs nothing. A batch that is sent costs about
+0.01–0.02 Pi on Pi Testnet. A batch that fails can cost up to 3 fees in one run: `pi-backend` retries some on-chain
+failures once itself (2 fees), and the job retries a failure once more only when `pi-backend` didn't (1 + 2 fees).
+No subscriber is charged by a failed transaction.
 
 ## Run it once
 
@@ -77,11 +81,15 @@ The job exits with status `0` when every batch ran and `1` otherwise.
 
 When a batch fails, what the job does depends on whether the transaction could have landed:
 
-- **It definitely didn't land** (`transaction_failed`: included but failed; `transaction_rejected`: refused by
-  the RPC server; or `transaction_not_confirmed` with detail `NOT_FOUND`: never included, and its validity window
-  is over). That changes nothing but the fee, so the job waits 5 seconds and tries the batch once more, then moves
-  on. (`pi-backend` 1.0.0 already retries the most common cause, a subscription falling due in the seconds between
-  the simulation and the ledger, once by itself.)
+- **It most likely didn't land** (`transaction_failed`: included but failed; `transaction_rejected`: refused by
+  the RPC server; or `transaction_not_confirmed` with detail `NOT_FOUND`: not found once its validity window was
+  over). That changes nothing but the fee, so the job waits 5 seconds and tries the batch once more, then moves
+  on. `NOT_FOUND` is one RPC server's last answer, so a server that lags behind (or a clock more than 10 seconds
+  off) can report it for a transaction that still lands. The retry can't charge anyone twice even then: it uses
+  the same sequence number, so only one of the two transactions can land, and the worst case is one more fee.
+  (`pi-backend` 1.0.0 already retries the most common cause, a subscription falling due in the seconds between
+  the simulation and the ledger, once by itself. When it did, the error has a `firstAttempt`, and the job doesn't
+  retry again: it moves on, and the next run collects that batch.)
 - **It may have landed** (`transaction_not_confirmed` otherwise, or `unexpected_response` with a `txid`). The job
   stops that run and logs the txid. The next run collects whatever is still due, and the contract never charges a
   renewal twice, so there's nothing to do unless it keeps happening.
@@ -90,6 +98,10 @@ When a batch fails, what the job does depends on whether the transaction could h
   next batch.
 
 Running the job again is otherwise safe, because the contract only charges subscriptions that are due.
+
+If the job is stopped (Ctrl-C, or the container stopping) while a batch is being sent, it waits for that call to
+finish and logs its txid before it stops. Stop it again to exit right away; the log then says which batch was in
+flight, and its transaction may still land.
 
 ## Schedule it
 
@@ -104,11 +116,22 @@ PI_MERCHANT_SECRET=S...
 PI_SUBSCRIPTION_SERVICE_ID=<your service id>
 # optional, minutes between runs:
 SUBSCRIPTION_PROCESS_EVERY_MINUTES=60
+# the Docker deployment only previews until you set this:
+SUBSCRIPTION_PROCESS_MODE=submit
 ```
 
 Then rebuild and restart the backend: `docker-compose up -d --build backend`. The job runs once when the
 container starts, then `SUBSCRIPTION_PROCESS_EVERY_MINUTES` after each run ends. It isn't scheduled at all while `PI_SUBSCRIPTION_SERVICE_ID` or
-`PI_MERCHANT_SECRET` is empty. Read its output with `docker-compose logs backend`.
+`PI_MERCHANT_SECRET` is empty. Read its output with `docker-compose logs backend`; a run that fails also logs a
+`RUN FAILED` line to stderr, which you can alert on.
+
+Without `SUBSCRIPTION_PROCESS_MODE=submit` the job only previews: start that way, check the logs, then set
+`submit` and run `docker-compose up -d backend` again.
+
+**The secret is in the whole backend container.** Docker passes `PI_MERCHANT_SECRET` to the backend
+container, so the API processes can read it too, and anyone who can run `docker inspect` on the host can see
+it. That's fine for this demo; in production, run the job in a separate container (or on a separate host) that
+is the only one given the secret.
 
 Pick an interval that runs at least once per billing period of your service. The next run only starts after
 the previous one ends, so runs never overlap and a long run is never cut short. If the job exits (for example

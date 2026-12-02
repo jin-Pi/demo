@@ -48,8 +48,9 @@ Other commands:
 Running it more often than needed is safe: the contract only charges what is due, so nobody is charged twice.
 
 If a batch fails in a way that can't have charged anyone (the transaction failed, was refused, or expired without
-landing, or an RPC request failed before sending), the job retries it once after 5 seconds. If the outcome is unknown (the transaction may have landed), it
-stops that run and logs the txid; the next run collects whatever is still due.
+landing, or an RPC request failed before sending), the job retries it once after 5 seconds, unless `pi-backend`
+already retried it. If the outcome is unknown (the transaction may have landed), it stops that run and logs the
+txid; the next run collects whatever is still due.
 
 ## Settings
 
@@ -62,17 +63,20 @@ only if you need to. All of them are in [`subscriptionSettings.ts`](./subscripti
 | `PI_SUBSCRIPTION_SERVICE_ID` | required | Your service's id. |
 | `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | `60` | Minutes between runs, for `subscriptions:start` and Docker: a whole number from 1 to 35791 (about 24 days). Keep it shorter than your billing period. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | `20` | Subscriptions per transaction. |
-| `SUBSCRIPTION_PROCESS_MODE` | `submit` | `simulate` previews only and spends nothing. |
+| `SUBSCRIPTION_PROCESS_MODE` | `submit` (Docker: `simulate`) | `simulate` previews only and spends nothing. |
 
-**Costs:** the merchant wallet pays each transaction's fee (about 0.01–0.02 Pi per batch on Pi Testnet),
-even when nothing is due, so keep it funded and don't run the job much more often than you need.
+**Costs:** the merchant wallet pays each transaction's fee (about 0.01–0.02 Pi per batch on Pi Testnet), so
+keep it funded. A batch with nothing due isn't sent, so it costs nothing. A batch that fails can cost up to 3
+fees in one run (`pi-backend`'s own retry plus the job's), and nobody is charged by a failed transaction.
 
 ## On a server
 
 - **Docker deployment:** when `setup` asks "Also save them for the Docker deployment?", answer `y` (the root
   `.env` must already exist, see [deployment.md](../../../doc/deployment.md)), then run
   `docker-compose up -d --build backend` from the repository root. The backend container then runs the
-  job by itself, every `SUBSCRIPTION_PROCESS_EVERY_MINUTES`. Logs: `docker-compose logs backend`.
+  job by itself, every `SUBSCRIPTION_PROCESS_EVERY_MINUTES`, as a preview until you set
+  `SUBSCRIPTION_PROCESS_MODE=submit` in the root `.env`. Logs: `docker-compose logs backend`. The secret is then
+  in the whole backend container's environment; see the doc below for running the job on its own.
 - **Without Docker:** keep `yarn subscriptions:start` running (for example with `pm2 start "yarn
   subscriptions:start"`), or add `yarn process-subscriptions` to your crontab.
 

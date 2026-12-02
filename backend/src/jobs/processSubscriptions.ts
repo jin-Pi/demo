@@ -24,6 +24,8 @@ import { SmartContract, PiSubscriptionError } from "pi-backend";
 import { readEveryMinutes, readSettings, Settings } from "./subscriptionSettings";
 
 type Totals = { charged: number; failed: number; skipped: number };
+// What one call of process returns: the batch's counts and how many subscriptions the service has right now.
+type BatchResult = Totals & { total: number };
 
 function describeError(err: unknown): string {
   if (err instanceof PiSubscriptionError) {
@@ -36,16 +38,32 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-// The batch being sent, if any, for the log line when the job is stopped (Ctrl-C, or the container stopping).
+// The batch being sent, if any. Stopping the job (Ctrl-C, or the container stopping) while a batch is being sent
+// waits for that call to finish, so its txid and outcome are logged instead of only being visible on chain. A
+// second signal stops it right away. Either way the next run can't charge anyone twice: a transaction that landed
+// already moved the renewal's due date, and one still pending uses the same sequence number as the next run's.
 let inFlight: string | undefined;
+let stopRequested: { signal: string; code: number } | undefined;
 for (const [signal, code] of [
   ["SIGINT", 130],
   ["SIGTERM", 143],
 ] as const) {
   process.on(signal, () => {
-    if (inFlight) log(`Stopped during batch ${inFlight}. The next run collects whatever is still due.`);
-    process.exit(code);
+    if (!inFlight) process.exit(code);
+    if (stopRequested) {
+      log(`Stopped during batch ${inFlight} without waiting for it: its transaction may still land.`);
+      process.exit(code);
+    }
+    stopRequested = { signal, code };
+    log(`${signal}: waiting for batch ${inFlight} to finish before stopping (send it again to stop right away).`);
   });
+}
+
+// Called once the batch that was in flight has finished and been logged.
+function exitIfStopRequested() {
+  if (!stopRequested) return;
+  log(`Stopped by ${stopRequested.signal} after that batch. The next run collects whatever is still due.`);
+  process.exit(stopRequested.code);
 }
 
 // A batch that failed in a way that can't have charged anyone is tried this many times in total.
@@ -55,22 +73,28 @@ const RETRY_DELAY_MS = 5000;
 // What to do when a batch fails, by whether its transaction could have landed:
 // - "stop": it was sent and may have landed (the outcome is unknown, or the result couldn't be read). Send nothing
 //   more this run; the next run collects whatever is still due, and the contract never charges a renewal twice.
-// - "retry": it definitely didn't land (included but failed, refused by the RPC server, or expired without being
-//   included: NOT_FOUND), or an RPC request failed before anything was sent. At most a fee was spent, so try again.
+// - "retry": it most likely didn't land (included but failed, refused by the RPC server, or not found after its
+//   validity window: NOT_FOUND), or an RPC request failed before anything was sent. Try once more.
+//   NOT_FOUND is one RPC server's last answer, so a lagging server (or a clock more than 10 s off) can report it for
+//   a transaction that still lands. Even then the retry can't charge twice: it uses the same sequence number, so
+//   only one of the two can land. The worst case is one more fee.
 //   pi-backend already retries the usual on-chain failure, a subscription falling due mid-call, once itself; when
 //   several fall due seconds apart, its retry can hit the next one, and this retry 5 s later usually gets through.
-// - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch.
+// - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch. Also when
+//   pi-backend already retried (firstAttempt is set): that call paid up to two fees, and retrying here could pay
+//   two more. The next run collects the batch.
 function onFailure(err: unknown): "stop" | "retry" | "skip" {
   if (!(err instanceof PiSubscriptionError)) return "skip";
   switch (err.code) {
     case "transaction_not_confirmed":
-      return err.detail === "NOT_FOUND" ? "retry" : "stop";
+      if (err.detail !== "NOT_FOUND") return "stop";
+      return err.firstAttempt ? "skip" : "retry";
     case "unexpected_response":
       return err.txid ? "stop" : "skip";
     case "transaction_failed":
     case "transaction_rejected":
     case "rpc_error":
-      return "retry";
+      return err.firstAttempt ? "skip" : "retry";
     default:
       return "skip";
   }
@@ -83,7 +107,9 @@ async function run(settings: Settings): Promise<boolean> {
 
   // A free preview of the first batch tells us how many subscriptions there are to page through.
   const preview = await previewFirstBatch(settings);
-  const total = preview.total;
+  // Each batch reports the service's current total, so a subscription added during the run is still reached.
+  // (One removed during the run can shift a subscription past the offset already done; the next run gets it.)
+  let total = preview.total;
   if (total === 0) {
     log("The service has no subscriptions. Nothing to do.");
     return true;
@@ -93,12 +119,13 @@ async function run(settings: Settings): Promise<boolean> {
   let failedBatches = 0;
 
   for (let offset = 0; offset < total; offset += batchSize) {
-    const outcome = await runBatch(settings, offset, total, preview);
+    const outcome = await runBatch(settings, offset, total, offset === 0 ? preview : undefined);
     if (outcome === "stop" || outcome === "failed") {
       failedBatches += 1;
       if (outcome === "stop") break;
     } else {
       add(totals, outcome);
+      total = outcome.total;
     }
   }
 
@@ -112,21 +139,23 @@ async function run(settings: Settings): Promise<boolean> {
 }
 
 // Runs the batch starting at offset, trying it once more when that's safe (see onFailure). Returns what it did,
-// or "failed", or "stop" when the run must end here.
+// or "failed", or "stop" when the run must end here. preview is this batch's simulation, when there already is one.
 async function runBatch(
   settings: Settings,
   offset: number,
   total: number,
-  preview: Totals,
-): Promise<Totals | "failed" | "stop"> {
+  preview?: BatchResult,
+): Promise<BatchResult | "failed" | "stop"> {
   const range = `[${offset}, ${Math.min(offset + settings.batchSize, total)})`;
   for (let attempt = 1; ; attempt += 1) {
     try {
-      // In simulate mode, the first batch was already simulated for the preview.
-      if (settings.mode === "simulate" && offset === 0) return logBatch(range, settings.mode, preview);
-      return await processBatch(settings, offset, range);
+      // A retry simulates again: the preview may be out of date by then.
+      const result = await processBatch(settings, offset, range, attempt === 1 ? preview : undefined);
+      exitIfStopRequested();
+      return result;
     } catch (err) {
       log(`${range} FAILED: ${describeError(err)}`);
+      exitIfStopRequested();
       const next = onFailure(err);
       if (next === "stop") {
         log(
@@ -135,14 +164,19 @@ async function runBatch(
         );
         return "stop";
       }
-      if (next === "skip" || attempt === BATCH_ATTEMPTS) return "failed";
+      if (next === "skip" || attempt === BATCH_ATTEMPTS) {
+        if (next === "skip" && err instanceof PiSubscriptionError && err.firstAttempt) {
+          log(`${range} not retried here: pi-backend already retried it. The next run collects it.`);
+        }
+        return "failed";
+      }
       log(`${range} retrying in ${RETRY_DELAY_MS / 1000}s...`);
       await sleep(RETRY_DELAY_MS);
     }
   }
 }
 
-function simulateBatch({ merchantSecret, serviceId, batchSize }: Settings, offset: number) {
+function simulateBatch({ merchantSecret, serviceId, batchSize }: Settings, offset: number): Promise<BatchResult> {
   return SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize, { mode: "simulate" });
 }
 
@@ -158,10 +192,21 @@ async function previewFirstBatch(settings: Settings) {
   }
 }
 
-// Runs one batch (a preview in simulate mode) and logs what it did.
-async function processBatch(settings: Settings, offset: number, range: string): Promise<Totals> {
+// Runs one batch and logs what it did. It's simulated first (free); in submit mode it's only sent when the
+// simulation would charge someone or turn someone's auto-renew off, so a batch with nothing due costs no fee.
+async function processBatch(
+  settings: Settings,
+  offset: number,
+  range: string,
+  preview?: BatchResult,
+): Promise<BatchResult> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;
-  if (mode === "simulate") return logBatch(range, mode, await simulateBatch(settings, offset));
+  const simulated = preview ?? (await simulateBatch(settings, offset));
+  if (mode === "simulate") return logBatch(range, mode, simulated);
+  if (simulated.charged === 0 && simulated.failed === 0) {
+    log(`${range} nothing due: skipped ${simulated.skipped} (not sent, no fee)`);
+    return simulated;
+  }
   inFlight = range;
   try {
     const { txid, ledger, result } = await SmartContract.Subscription.process(
@@ -176,7 +221,7 @@ async function processBatch(settings: Settings, offset: number, range: string): 
   }
 }
 
-function logBatch(range: string, mode: Settings["mode"], result: Totals, note?: string): Totals {
+function logBatch(range: string, mode: Settings["mode"], result: BatchResult, note?: string): BatchResult {
   const counts =
     mode === "simulate"
       ? `would charge ${result.charged}, fail ${result.failed}, skip ${result.skipped}`
@@ -193,6 +238,10 @@ function add(totals: Totals, result: Totals) {
 
 function log(message: string) {
   console.log(`[${new Date().toISOString()}] [process-subscriptions] ${message}`);
+}
+
+function logError(message: string) {
+  console.error(`[${new Date().toISOString()}] [process-subscriptions] ${message}`);
 }
 
 function sleep(ms: number) {
@@ -215,12 +264,14 @@ async function main(): Promise<number> {
   const everyMinutes = readEveryMinutes(values.every);
 
   // One run at a time: the next run starts `everyMinutes` after the previous one ends, so runs never overlap.
+  // A run that fails is reported on stderr with a line of its own ("RUN FAILED"), for alerts on the logs.
   log(`Running every ${everyMinutes} minute(s). Press Ctrl-C to stop.`);
   for (;;) {
+    const next = `Next run in ${everyMinutes} minute(s).`;
     try {
-      await run(settings);
+      if (!(await run(settings))) logError(`RUN FAILED: some batches failed (see above). ${next}`);
     } catch (err) {
-      log(`FAILED: ${describeError(err)}`);
+      logError(`RUN FAILED: ${describeError(err)}. ${next}`);
     }
     await sleep(everyMinutes * 60 * 1000);
   }

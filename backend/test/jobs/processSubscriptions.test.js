@@ -21,9 +21,11 @@ function sandbox() {
 }
 
 // Runs a built job script in a sandbox with the fake pi-backend. Resolves when it exits. It's stopped after
-// stopAfterMs, or as soon as its output contains stopWhen (for a job that keeps running). prepare(dir) can set up
-// files first. A run that hangs is stopped after 30 s, so it fails the test instead of blocking the suite.
-function run(script, { args = [], env = {}, input, stopAfterMs = 30_000, stopWhen, prepare } = {}) {
+// stopAfterMs, or with SIGTERM as soon as its output contains stopWhen (a string, or a list of strings: one SIGTERM
+// for each, the first time it appears). prepare(dir) can set up files first. A run that hangs is stopped after
+// 30 s, so it fails the test instead of blocking the suite.
+function run(script, { args = [], env = {}, input, stopAfterMs = 30_000, stopWhen = [], prepare } = {}) {
+  const pending = [stopWhen].flat();
   const dir = sandbox();
   prepare?.(dir);
   const child = spawn(process.execPath, ["-r", FAKE, path.join(dir, "backend/build/jobs", script), ...args], {
@@ -33,7 +35,10 @@ function run(script, { args = [], env = {}, input, stopAfterMs = 30_000, stopWhe
   let out = "";
   child.stdout.on("data", (chunk) => {
     out += chunk;
-    if (stopWhen && out.includes(stopWhen)) child.kill();
+    while (pending.length > 0 && out.includes(pending[0])) {
+      pending.shift();
+      child.kill();
+    }
   });
   child.stderr.on("data", (chunk) => (out += chunk));
   child.stdin.end(input);
@@ -68,7 +73,30 @@ describe("processSubscriptions: what happens when a batch fails", { concurrency:
       assert.equal(r.count("FAKE submit 0"), 2);
       assert.equal(r.count("retrying in 5s"), 1);
     });
+
+    it(`doesn't retry after ${failure} when pi-backend already retried (firstAttempt), and moves on`, async () => {
+      const r = await job({ 0: [`retried/${failure}`] });
+      assert.equal(r.code, 1);
+      assert.equal(r.count("FAKE submit 0"), 1);
+      assert.equal(r.count("retrying in"), 0);
+      assert.match(r.out, /not retried here: pi-backend already retried it/);
+      assert.equal(r.count("FAKE submit 20 ok"), 1);
+    });
   }
+
+  it("logs the txid of a NOT_FOUND transaction before retrying it", async () => {
+    const r = await job({ 0: ["transaction_not_confirmed:NOT_FOUND", "ok"] });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /\[0, 20\) FAILED: transaction_not_confirmed: .* \| detail NOT_FOUND \| txid tx0-1/);
+    assert.match(r.out, /\[0, 20\) charged 1, .*txid tx0-2/);
+  });
+
+  it("still stops the run when the outcome is unknown after pi-backend's own retry", async () => {
+    const r = await job({ 0: ["retried/transaction_not_confirmed:TIMEOUT"] });
+    assert.equal(r.code, 1);
+    assert.equal(r.count("FAKE submit"), 1);
+    assert.match(r.out, /Stopping this run/);
+  });
 
   it("retries only once, then moves on to the next batch and exits 1", async () => {
     const r = await job({ 0: ["transaction_rejected", "transaction_rejected"] });
@@ -94,6 +122,22 @@ describe("processSubscriptions: what happens when a batch fails", { concurrency:
     assert.equal(r.count("FAKE submit 20 ok"), 1);
   });
 
+  it("doesn't send a batch with nothing due, so it pays no fee", async () => {
+    const r = await job({}, { env: { FAKE_NOTHING_DUE: "[20]" } });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.count("FAKE simulate 20"), 1);
+    assert.equal(r.count("FAKE submit 20"), 0);
+    assert.match(r.out, /\[20, 40\) nothing due: skipped 20 \(not sent, no fee\)/);
+    assert.match(r.out, /charged 1, failed 0, skipped 39 of 40/);
+  });
+
+  it("pages up to each batch's latest total, so a subscription added during the run is reached", async () => {
+    const r = await job({}, { env: { FAKE_TOTAL: "40", FAKE_TOTAL_LATER: "41" } });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.count("FAKE submit 40 ok"), 1);
+    assert.match(r.out, /charged 3, failed 0, skipped 38 of 41/);
+  });
+
   it("retries the first preview once after an RPC error", async () => {
     const r = await job({}, { env: { FAKE_PREVIEW_STEPS: JSON.stringify(["rpc_error", "ok"]) } });
     assert.equal(r.code, 0, r.out);
@@ -107,7 +151,7 @@ describe("processSubscriptions: modes and settings", { concurrency: true }, () =
     assert.equal(r.code, 0, r.out);
     assert.equal(r.count("FAKE simulate"), 2);
     assert.equal(r.count("FAKE submit"), 0);
-    assert.match(r.out, /would charge 0, failed 0, skipped 40 of 40/);
+    assert.match(r.out, /would charge 2, failed 0, skipped 38 of 40/);
   });
 
   it("refuses to run without the merchant secret and service id", async () => {
@@ -152,10 +196,29 @@ describe("processSubscriptions: modes and settings", { concurrency: true }, () =
     });
   }
 
-  it("says which batch was in flight when it's stopped", async () => {
+  it("when stopped mid-send, waits for that batch, logs its txid, then stops", async () => {
     // Stopped while the first submit is waiting on the (slow) fake.
     const r = await job({}, { env: { FAKE_DELAY_MS: "1000" }, stopWhen: "FAKE submit 0" });
-    assert.match(r.out, /Stopped during batch \[0, 20\)\. The next run collects whatever is still due\./);
+    assert.equal(r.code, 143, r.out);
+    assert.match(r.out, /SIGTERM: waiting for batch \[0, 20\) to finish/);
+    assert.match(r.out, /\[0, 20\) charged 1, .*txid tx0-1/);
+    assert.match(r.out, /Stopped by SIGTERM after that batch\./);
+    assert.equal(r.count("FAKE submit 20"), 0);
+  });
+
+  it("a second signal stops it right away, saying which batch was in flight", async () => {
+    const r = await job({}, { env: { FAKE_DELAY_MS: "1000" }, stopWhen: ["FAKE submit 0", "waiting for batch"] });
+    assert.equal(r.code, 143, r.out);
+    assert.match(r.out, /Stopped during batch \[0, 20\) without waiting for it: its transaction may still land\./);
+    assert.doesNotMatch(r.out, /txid tx0-1/);
+  });
+
+  it("--start reports a failed run on its own RUN FAILED line, then keeps going", async () => {
+    const r = await job(
+      { 0: ["simulation_failed"] },
+      { args: ["--start"], env: { SUBSCRIPTION_PROCESS_EVERY_MINUTES: "35791" }, stopWhen: "RUN FAILED" },
+    );
+    assert.match(r.out, /RUN FAILED: some batches failed \(see above\)\. Next run in 35791 minute\(s\)\./);
   });
 
   it("refuses a batch size that isn't a whole number", async () => {
@@ -291,6 +354,8 @@ describe("Docker: docker/processes.config.js", () => {
     );
     assert.equal(job.args, "--start");
     assert.equal(job.cron_restart, undefined);
+    // Long enough for a batch being sent to finish when the container stops.
+    assert.ok(job.kill_timeout >= 200_000);
   });
 
   for (const env of [
