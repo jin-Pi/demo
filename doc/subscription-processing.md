@@ -44,6 +44,7 @@ service and wallet.
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in an
 environment variable or your `.env` file on the server, never in the code, a commit or the frontend.
+If you symlink either `.env` file, use a target named `.env` inside the repository or a private file outside it.
 
 The merchant wallet pays the transaction fees, so keep it funded. Each batch is simulated first (free) and only
 sent when something in it is due, so a batch with nothing due costs nothing. A batch that is sent costs about
@@ -73,7 +74,7 @@ The output has one line per batch, then a summary:
 ```
 
 - **charged**: renewals collected.
-- **failed**: charges the contract couldn't make (low balance, used-up allowance, or more than one period
+- **failed**: charges the contract couldn't make (low balance, used-up allowance, or at least one period
   late). The contract turns auto-renew off for those subscriptions.
 - **skipped**: not due yet, or not auto-renewing.
 

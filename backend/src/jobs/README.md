@@ -4,8 +4,8 @@
 
 Pi subscriptions run on the on-chain Subscription contract, and **renewals don't happen on their own**.
 Someone has to call the contract's `process` to collect each payment that is due, at least once per billing
-period. If nobody does, subscribers aren't charged, and once a renewal is more than one period late the
-contract turns that subscription's auto-renew off.
+period. If nobody does, subscribers aren't charged. When a later processing attempt finds a renewal at least
+one full billing period late, the contract turns that subscription's auto-renew off without charging it.
 
 This job is that "someone". It runs on your server, signs with your merchant wallet (the wallet that owns
 the subscription service), and collects every renewal that is due. Nothing goes through the Pi Browser.
@@ -43,7 +43,7 @@ Other commands:
 The range shows the requested offsets. The final batch can contain fewer subscriptions.
 
 - **charged:** renewals collected.
-- **failed:** couldn't charge (low balance, used-up allowance, or more than one period late). The contract
+- **failed:** couldn't charge (low balance, used-up allowance, or at least one period late). The contract
   turned that subscription's auto-renew off.
 - **skipped:** not due yet, or not auto-renewing.
 
