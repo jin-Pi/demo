@@ -78,7 +78,10 @@ fees in one run (`pi-backend`'s own retry plus the job's), and nobody is charged
   `SUBSCRIPTION_PROCESS_MODE=submit` in the root `.env`. Logs: `docker-compose logs backend`. The secret is then
   in the whole backend container's environment; see the doc below for running the job on its own.
 - **Without Docker:** keep `yarn subscriptions:start` running (for example with `pm2 start "yarn
-  subscriptions:start"`), or add `yarn process-subscriptions` to your crontab.
+  subscriptions:start"`), or add `yarn process-subscriptions` to your crontab behind a lock (`flock -n`), so a
+  long run never overlaps the next.
+- **Only one copy per wallet:** don't run the job on more than one server or container with the same wallet.
+  Copies running at once compete for the wallet's sequence number and waste fees.
 
 Details, including a crontab line and the warning about A2U payments from the same wallet:
 [doc/subscription-processing.md](../../../doc/subscription-processing.md).

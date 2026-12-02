@@ -135,16 +135,31 @@ is the only one given the secret.
 
 Pick an interval that runs at least once per billing period of your service. The next run only starts after
 the previous one ends, so runs never overlap and a long run is never cut short. If the job exits (for example
-over a bad setting), PM2 starts it again after a minute.
+over a bad setting), PM2 starts it again after a minute. That holds within one container: if you run several
+backend containers (replicas, or several hosts), give the job's settings to only one of them, or their runs
+will overlap (see [Your own server](#your-own-server)).
 
-### Your own server (crontab)
+### Your own server
 
-Without Docker, add the job to your server's crontab (`crontab -e`). This line runs it every hour and appends
-the output to a log file in your home folder:
+**Run one copy of the job per wallet.** Every copy signs with the same merchant wallet, and two copies running
+at once build transactions on the same sequence number: only one of each pair can land, and the other pays its
+fee for nothing. Don't run the job in more than one deployed instance (several servers or containers with the
+same `PI_MERCHANT_SECRET`), and don't start it by hand while the scheduled one is running.
+
+The simplest way is to keep one `yarn subscriptions:start` running under a process manager that restarts it,
+for example `pm2 start "yarn subscriptions:start" --name process-subscriptions` or a systemd service. It runs
+the next run only after the previous one ends, so runs never overlap.
+
+To use cron instead (`crontab -e`), make the line exclusive, so a run that is still going when the next one is
+due makes cron skip that one instead of starting a second copy. On Linux, `flock -n` does that. This line runs
+the job every hour and appends the output to a log file in your home folder:
 
 ```crontab
-0 * * * * cd /path/to/demo/backend && PATH=/path/to/node/bin:$PATH yarn process-subscriptions >> "$HOME/process-subscriptions.log" 2>&1
+0 * * * * cd /path/to/demo/backend && PATH=/path/to/node/bin:$PATH flock -n /tmp/process-subscriptions.lock yarn process-subscriptions >> "$HOME/process-subscriptions.log" 2>&1
 ```
+
+A skipped run logs nothing; the next one collects whatever is due. macOS doesn't come with `flock`: install it
+(`brew install flock`) or use `yarn subscriptions:start` as above.
 
 Cron doesn't load your shell's `PATH`, so replace `/path/to/node/bin` with the folder that `dirname "$(which node)"`
 prints (`yarn` must be in it too, or use its full path).
