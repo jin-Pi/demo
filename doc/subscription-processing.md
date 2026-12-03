@@ -67,9 +67,11 @@ Both ways of running the job read it:
 The merchant wallet pays the transaction fees, so keep it funded. The job previews each batch for free and
 submits it only if the preview shows a renewal or an auto-renew change. If the subscriptions change after
 the preview, a transaction can still land and cost a fee without processing a renewal. An included transaction
-costs about 0.01–0.02 Pi on Pi Testnet. A batch that fails can cost up to 3 fees in one run: `pi-backend`
-retries some on-chain failures once itself (2 fees), and the job retries a failure once more only when
-`pi-backend` didn't (1 + 2 fees).
+costs about 0.01–0.02 Pi on Pi Testnet. A batch the job retries whole (refused by the RPC server, or after an RPC
+error) is sent at most 3 times in one run: `pi-backend` retries some failures once itself, and the job retries once
+more only when `pi-backend` didn't (1 + 2). A batch that fails on chain is split instead (see [Run it once](#run-it-once)): one
+subscription that keeps failing in a batch of 20 costs up to 11 transactions, and `pi-backend`'s own retry can add
+a fee to each one that fails (up to 6 of them).
 No subscriber is charged by a failed transaction.
 
 ## Run it once
@@ -95,32 +97,53 @@ The output has one line per batch, then a summary:
   period late). The contract turns auto-renew off for those subscriptions without charging them.
 - **skipped**: not due yet, or not auto-renewing.
 
-**Known issue: a subscriber just above the minimum balance fails the whole batch.** Pi's RPC currently simulates
-with a higher minimum account balance (1 Pi for an account without subentries) than the network enforces (0.98 Pi).
-If a subscriber's balance after the charge would fall between the two, the preview counts that charge as failed, but
-the network lets it go through. The transaction wasn't prepared for that write, so the whole batch fails on chain
-(`transaction_failed`, `txFailed: invokeHostFunctionTrapped`): nobody in it is charged and the merchant pays the
-fees. Every later run fails that batch the same way until the subscriber's balance changes. To collect the others,
-run the job once with `SUBSCRIPTION_PROCESS_BATCH_SIZE=1`, so only that subscription's own transaction fails (each
-batch pays its own fee). Subscribers who keep at least 1 Pi plus the price aren't affected.
+**Known issue: a subscriber just above the minimum balance fails the whole transaction.** Pi's RPC currently
+simulates with a higher minimum account balance (1 Pi for an account without subentries) than the network enforces
+(0.98 Pi). If a subscriber's balance after the charge would fall between the two, the preview counts that charge as
+failed, but the network lets it go through. The transaction wasn't prepared for that write, so the whole transaction
+fails on chain (`transaction_failed`, `txFailed: invokeHostFunctionTrapped`) and nobody in it is charged. The same
+happens if a subscriber tops up between the preview and the ledger. The job works around it by splitting the batch
+(see below): everyone else in the batch is still charged in that run, and only the affected subscription is left
+out, with its own failed transaction, until its balance changes. Subscribers who keep at least 1 Pi plus the price
+aren't affected. If you call `SmartContract.Subscription.process` yourself rather than through this job, a limit of
+1 isolates such a subscription the same way.
 
 Each range shows the requested offsets; the final batch can contain fewer subscriptions. The summary uses the
 latest subscription count, which can change while the job is paging through the service.
 
-The job exits with status `0` when every batch ran and `1` otherwise.
+The job exits with status `0` when every batch ran and `1` otherwise, including when only some subscriptions of a
+batch failed (see below).
 
 When a batch fails, what the job does depends on whether the transaction could have landed:
 
-- **It failed or was refused** (`transaction_failed` or `transaction_rejected`). The job waits 5 seconds, simulates
-  the batch again, and tries it once more if there is still work to do.
-  (`pi-backend` 1.0.0 already retries a common cause, a subscription falling due in the seconds between
-  the simulation and the ledger, once by itself. When it did, the error has a `firstAttempt`, and the job doesn't
-  retry again: it moves on, and the next run collects that batch.)
+- **It failed on chain** (`transaction_failed`, whether or not `pi-backend` already retried it, which it does once
+  for some on-chain failures and then reports with a `firstAttempt`). One subscription can fail the whole call (see
+  the known issue above), so retrying the same batch would fail again. Instead the job splits it in two and runs
+  each half the usual way: preview, then send only if something is due. A half that fails on chain is split again,
+  down to single subscriptions. A single subscription that still fails is logged with its offset, txid and detail,
+  and the job moves on: the next run tries it again. Each split is logged, and the summary names those
+  subscriptions:
+
+  ```text
+  [...] [0, 20) failed on chain: one subscription can fail the whole call, so running [0, 10) and [10, 20) separately (each a new transaction).
+  ...
+  [...] Subscription at offset 7 failed on chain on its own (txid ..., txFailed: invokeHostFunctionTrapped): left for the next run, moving on.
+  ...
+  [...] Done in 41.2s: charged 19, failed 0, skipped 0 of 20 subscription(s); 1 batch(es) failed, including 1 subscription(s) that failed on chain on their own (offset 7).
+  ```
+
+  Each part is a new transaction with its own fee. One subscription that keeps failing in a batch of `n` costs at
+  most `2 × ceil(log2 n)` transactions more than the batch itself: at most 11 in all for the default batch size of
+  20. If every subscription in a batch fails, it is at most `2n − 1`.
+- **It was refused** (`transaction_rejected`: the RPC server didn't accept it, so it never ran). That doesn't depend
+  on which subscriptions are in the batch, so splitting wouldn't help: the job waits 5 seconds, simulates the batch
+  again, and tries it once more if there is still work to do. When `pi-backend` already retried it (`firstAttempt`),
+  the job moves on, and the next run collects that batch.
 - **It may have landed** (any `transaction_not_confirmed`, including `NOT_FOUND`, or `unexpected_response` with a
   `txid`). The job logs the txid and stops that run. An RPC lookup can miss a transaction when the server lags.
   The next run collects whatever is still due.
 - **It was never sent.** After an RPC error (`rpc_error`, e.g. a timeout), the job retries once after 5 seconds,
-  like above. After anything else (for example the contract refusing the call in simulation), it moves on to the
+  like a refused transaction. After anything else (for example the contract refusing the call in simulation), it moves on to the
   next batch.
 
 Running the job again is otherwise safe, because the contract only charges subscriptions that are due.
