@@ -256,17 +256,27 @@ describe("processSubscriptions: splitting a batch that failed on chain", { concu
     assert.doesNotMatch(r.out, /Subscription at offset 0 failed on chain on its own/);
   });
 
-  for (const refresh of ["ok", "rpc_error"]) {
-    it(`doesn't call a wider failed transaction isolated or resend it when the count refresh returns ${refresh}`, async () => {
-      const r = await job({}, {
-        env: { FAKE_TOTAL: "1", FAKE_BAD: "[0]", FAKE_COUNT_STEPS: JSON.stringify(["ok", refresh]) },
-      });
-      assert.equal(r.code, 1, r.out);
-      assert.equal(r.count("FAKE count"), 2);
-      assert.equal(r.count("FAKE submit"), 1);
-      assert.doesNotMatch(r.out, /failed on chain on (its|their) own/);
+  it("names a lone subscription in a wider failed transaction when the refreshed count is unchanged", async () => {
+    // For example the last, partial batch of a service: 21 subscriptions with a batch size of 20.
+    const r = await job({}, {
+      env: { FAKE_TOTAL: "1", FAKE_BAD: "[0]", FAKE_COUNT_STEPS: JSON.stringify(["ok", "ok"]) },
     });
-  }
+    assert.equal(r.code, 1, r.out);
+    assert.equal(r.count("FAKE count"), 2);
+    assert.equal(r.count("FAKE submit"), 1);
+    assert.match(r.out, /Subscription at offset 0 failed on chain on its own/);
+    assert.match(r.out, /\(offset 0\)/);
+  });
+
+  it("doesn't call a wider failed transaction isolated or resend it when the count refresh fails", async () => {
+    const r = await job({}, {
+      env: { FAKE_TOTAL: "1", FAKE_BAD: "[0]", FAKE_COUNT_STEPS: JSON.stringify(["ok", "rpc_error"]) },
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.equal(r.count("FAKE count"), 2);
+    assert.equal(r.count("FAKE submit"), 1);
+    assert.doesNotMatch(r.out, /failed on chain on (its|their) own/);
+  });
 
   it("also runs subscriptions added to the range during a split, which the outer loop moves past", async () => {
     // The count, preview and failed submit see 17. The split sees three more in the original range.

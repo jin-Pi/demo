@@ -121,7 +121,8 @@ When a batch fails, what the job does depends on whether the transaction could h
   the known issue above), so retrying the same batch would fail again. Instead the job splits it in two and runs
   each half the usual way: preview, then send only if something is due. A half that fails on chain is split again,
   down to single subscriptions. If a wider transaction's preview saw only one subscription, the job checks the
-  count again for additions before deciding whether to split. A failed transaction sent for one offset is logged
+  count again for additions before deciding whether to split (if that check fails, it doesn't split or name an
+  offset). A failed transaction sent for one offset is logged
   with that offset, its txid and detail, and the job moves on. The next run tries it again. Each split is logged,
   and the summary names those subscriptions:
 
