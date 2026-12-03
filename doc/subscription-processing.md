@@ -25,7 +25,7 @@ yarn subscriptions:start      # 3. run now, then wait 60 minutes after each run,
 ```
 
 `setup` checks on Pi Testnet that the wallet owns the service, then saves both values to
-`backend/.env.subscriptions` (see [Where the settings live](#where-the-settings-live)).
+`backend/.subscriptions/settings.env` (see [Where the settings live](#where-the-settings-live)).
 `yarn subscriptions:run` runs the job once and exits. A one-page overview of the job is in
 [`backend/src/jobs/README.md`](../backend/src/jobs/README.md). On a server, schedule it instead (see
 [Schedule it](#schedule-it)).
@@ -44,26 +44,31 @@ service and wallet.
 | `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. The Docker deployment defaults to `simulate`: set `submit` there to start collecting. |
 
 **Keep `PI_MERCHANT_SECRET` secret.** Anyone who has it controls the merchant wallet. Keep it in
-`backend/.env.subscriptions` or an environment variable on the server, never in the code, a commit or the frontend.
+`backend/.subscriptions/settings.env` or an environment variable on the server, never in the code, a commit or the
+frontend.
 
 ### Where the settings live
 
 `yarn subscriptions:setup` saves `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID`, and nothing else, to
-`backend/.env.subscriptions`. Setup owns that file: each run replaces it whole (readable only by you, mode 600),
-so don't add other settings to it. It never edits `backend/.env` or the root `.env`. Git and the Docker build
-ignore the file. Setup refuses to replace it if it is a symlink.
+`backend/.subscriptions/settings.env`. Setup owns that folder and file: it creates the folder if needed and makes it
+private (mode 700), and each run replaces the file whole (mode 600), so don't add other settings to it. It never
+edits `backend/.env` or the root `.env`. Git and the Docker build ignore the folder. Setup refuses to write if the
+folder or the file is a symlink.
 
 Both ways of running the job read it:
 
 - **Locally** (`yarn subscriptions:*`), the job takes each setting from the first of these that has it: the
-  environment (your shell, PM2, Docker), then `backend/.env.subscriptions`, then `backend/.env`. Put the optional
-  settings in `backend/.env`.
-- **With Docker**, `docker-compose.yml` passes the file to the backend container (an optional `env_file`, which
-  needs Docker Compose 2.24 or later). Put the optional settings in the root `.env`.
+  environment (your shell, PM2, Docker), then `backend/.subscriptions/settings.env`, then `backend/.env`. Put the
+  optional settings in `backend/.env`.
+- **With Docker**, `docker-compose.yml` mounts the folder read-only into the backend container (at
+  `/usr/src/app/.subscriptions`, the same place relative to the built code), and the container's PM2 configuration
+  passes the two settings to the job when the container starts. Put the optional settings in the root `.env`.
 
-**Upgrading from an earlier version of this job:** if you saved the two settings in `backend/.env` or the root
-`.env` before, remove those assignments and run `yarn subscriptions:setup` again (setup flags possible leftovers). The
-Docker deployment no longer reads them from the root `.env`, so the job isn't scheduled until the new file exists.
+**Upgrading from an earlier version of this job:** run `yarn subscriptions:setup` again. If you saved the two
+settings in `backend/.env` or the root `.env` before, remove those assignments (setup flags possible leftovers). If
+an earlier setup saved them to `backend/.env.subscriptions`, delete that file once setup has saved the new one:
+nothing reads it any more, and setup points it out but leaves it alone. The Docker deployment reads neither, so
+the job isn't scheduled until the new file exists.
 
 The merchant wallet pays the transaction fees, so keep it funded. The job previews each batch for free and
 submits it only if the preview shows a renewal or an auto-renew change. If the subscriptions change after
@@ -84,7 +89,8 @@ yarn subscriptions:run       # collect the renewals that are due, once
 ```
 
 The job reads `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID` from the environment, from
-`backend/.env.subscriptions` (where `yarn subscriptions:setup` saves them) or from `backend/.env`, in that order.
+`backend/.subscriptions/settings.env` (where `yarn subscriptions:setup` saves them) or from `backend/.env`, in that
+order.
 
 The output has one line per batch, then a summary:
 
@@ -136,11 +142,13 @@ for the job's final log line before starting it again.
 
 With the [Docker deployment](./deployment.md), the backend container schedules the job itself (with PM2,
 see [`backend/docker/processes.config.js`](../backend/docker/processes.config.js)). Run `yarn subscriptions:setup`
-in `backend/` on the server; `docker-compose.yml` passes the `backend/.env.subscriptions` it writes to the backend
-container. Setup runs outside Docker, so the server needs Node.js 22.12 or later and `yarn install` in `backend/`
+in `backend/` on the server; `docker-compose.yml` mounts the `backend/.subscriptions` folder it writes to into the
+backend container. Setup runs outside Docker, so the server needs Node.js 22.12 or later and `yarn install` in `backend/`
 (the deployment guide installs only Docker). Or run setup in a checkout on another machine and copy the file it
-writes to `backend/.env.subscriptions` on the server, readable only by the user that runs `docker-compose`
-(`chmod 600`). Set the optional settings in the `.env` file at the root of the repository:
+writes to `backend/.subscriptions/settings.env` on the server (`chmod 700` the folder, `chmod 600` the file). If the
+backend container started before the folder existed, Docker created it empty, owned by root on Linux: run setup as
+root, or change the folder's owner to you first (`sudo chown`). Without the file the app runs as before, without
+the job. Set the optional settings in the `.env` file at the root of the repository:
 
 ```shell
 # optional, minutes between runs:
@@ -149,23 +157,28 @@ SUBSCRIPTION_PROCESS_EVERY_MINUTES=60
 SUBSCRIPTION_PROCESS_MODE=simulate
 ```
 
-Then rebuild and restart the backend: `docker-compose up -d --build backend`. The job runs once when the
+Then rebuild and recreate the backend: `docker-compose up -d --build --force-recreate backend`. The job runs once when the
 container starts, then `SUBSCRIPTION_PROCESS_EVERY_MINUTES` after each run ends. It isn't scheduled at all while `PI_SUBSCRIPTION_SERVICE_ID` or
 `PI_MERCHANT_SECRET` is empty. Read its output with `docker-compose logs backend`; a run that fails also logs a
 `RUN FAILED` line to stderr, which you can alert on.
 
 Check the preview logs, then change `SUBSCRIPTION_PROCESS_MODE` to `submit` and run
 `docker-compose up -d backend` again. A value exported in the shell takes precedence over the root `.env` for the
-optional settings. Rerun `docker-compose up -d backend` after setup changes `backend/.env.subscriptions` too.
+optional settings. After setup changes `backend/.subscriptions/settings.env`, run
+`docker-compose up -d --force-recreate backend`: the file is read when the container starts, and Compose can't see
+a change inside the mounted folder, so a plain `up -d` keeps the running container.
 
-**The secret is in the whole backend container.** Docker passes `PI_MERCHANT_SECRET` to the backend
-container (only that one), so the API processes can read it too, and anyone who can run `docker inspect` on the host can see
-it. That's fine for this demo; in production, run the job in a separate container (or on a separate host) that
-is the only one given the secret.
+**Who can see the secret.** Only the backend container gets the folder. Inside it, PM2 passes
+`PI_MERCHANT_SECRET` to the job's process only: it isn't in the container's environment, the API workers'
+environment or `docker inspect`. But the API workers run as the same user in the same container, so they (or
+anyone who can `docker exec` into it, or read the folder on the host) could still read the mounted file. That's
+fine for this demo; in production, run the job in a separate container (or on a separate host) that is the only
+one given the secret.
 
 Pick an interval that, with the duration of a run, fits inside your service's billing period. The next run
 starts after the previous one ends and the interval elapses. If the job exits, PM2 waits a minute before restarting it.
-If a setting causes repeated exits, fix it and run `docker-compose up -d backend` to apply the updated configuration.
+If a setting causes repeated exits, fix it and run `docker-compose up -d --force-recreate backend` to apply the
+updated configuration.
 Runs never overlap within one container: if you run several
 backend containers (replicas, or several hosts), give the job's settings to only one of them, or their runs
 will overlap (see [Your own server](#your-own-server)).
@@ -206,7 +219,7 @@ A skipped run logs nothing; the next one collects whatever is due. macOS doesn't
 Cron doesn't load your shell's `PATH`, so replace `/path/to/node/bin` with the folder that `dirname "$(which node)"`
 prints (`yarn` must be in it too, or use its full path).
 
-The job reads `backend/.env.subscriptions` and `backend/.env`, so the variables can live there. Build the backend
+The job reads `backend/.subscriptions/settings.env` and `backend/.env`, so the variables can live there. Build the backend
 (`yarn build`) after each update so the job runs the current code.
 
 ## Don't run it at the same time as A2U payments from the same wallet

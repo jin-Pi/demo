@@ -23,8 +23,8 @@ yarn subscriptions:start      # 3. run now, then wait 60 minutes after each run,
 ```
 
 That's all. `setup` checks on Pi Testnet that the wallet owns the service before saving anything, and saves
-the two values to `backend/.env.subscriptions` (mode 600, never committed). Setup owns that file and replaces it
-whole each time; it never edits your `.env` files. Each command builds the code first, so there's no separate
+the two values to `backend/.subscriptions/settings.env` (mode 600 in a mode 700 folder, never committed). Setup owns
+that file and replaces it whole each time; it never edits your `.env` files. Each command builds the code first, so there's no separate
 build step.
 
 Other commands:
@@ -60,8 +60,9 @@ logs the txid and stops that run. The next run collects whatever is still due.
 You only need the two that `setup` asks for. Everything else has a default; change it in `backend/.env`
 (or the root `.env` for Docker) only if you need to. All of them are in
 [`subscriptionSettings.ts`](./subscriptionSettings.ts). The job takes each setting from the environment first,
-then `backend/.env.subscriptions`, then `backend/.env`. If an earlier version of setup saved the two settings in
-`backend/.env` or the root `.env`, remove those lines (setup points them out).
+then `backend/.subscriptions/settings.env`, then `backend/.env`. If an earlier version of setup saved the two
+settings in `backend/.env`, the root `.env` or `backend/.env.subscriptions`, setup points them out: remove those lines,
+and delete `backend/.env.subscriptions` once setup has saved the new file (nothing reads it any more).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -80,12 +81,13 @@ is charged by a failed transaction.
 ## On a server
 
 - **Docker deployment:** run `setup` on the server (it needs Node.js 22.12 and `yarn install` there, or copy the
-  file from a machine where you ran it), then `docker-compose up -d --build backend` from the
-  repository root (see [deployment.md](../../../doc/deployment.md); needs Docker Compose 2.24 or later).
-  `docker-compose.yml` passes `backend/.env.subscriptions` to the backend container, which then runs the
-  job by itself, every `SUBSCRIPTION_PROCESS_EVERY_MINUTES`, as a preview until you set
-  `SUBSCRIPTION_PROCESS_MODE=submit` in the root `.env`. Logs: `docker-compose logs backend`. The secret is then
-  in the whole backend container's environment; see the doc below for running the job on its own.
+  file from a machine where you ran it), then `docker-compose up -d --build --force-recreate backend` from the
+  repository root (see [deployment.md](../../../doc/deployment.md)). `docker-compose.yml` mounts
+  `backend/.subscriptions` read-only into the backend container, which then runs the job by itself, every
+  `SUBSCRIPTION_PROCESS_EVERY_MINUTES`, as a preview until you set `SUBSCRIPTION_PROCESS_MODE=submit` in the root
+  `.env`. Logs: `docker-compose logs backend`. PM2 gives the secret only to the job, not to the API workers'
+  environment, but every process in the container can read the mounted file; see the doc below for running the
+  job on its own.
 - **Without Docker:** keep one copy running with `--start` under a process manager (for pm2, after `yarn build`:
   `pm2 start build/jobs/processSubscriptions.js --name process-subscriptions --kill-timeout 240000 -- --start`;
   not wrapped in yarn, which lets a restart overlap a batch being sent), or add `yarn process-subscriptions` to
@@ -102,5 +104,5 @@ Details, including a crontab line and the warning about A2U payments from the sa
 | --- | --- |
 | [`processSubscriptions.ts`](./processSubscriptions.ts) | The job: pages through the service's subscriptions and calls `process`, one batch per transaction. |
 | [`subscriptionSettings.ts`](./subscriptionSettings.ts) | Every setting and its default, in one place. |
-| [`setupSubscriptionProcessing.ts`](./setupSubscriptionProcessing.ts) | `yarn subscriptions:setup`: asks for the two required settings, checks them, saves them to `backend/.env.subscriptions`. |
+| [`setupSubscriptionProcessing.ts`](./setupSubscriptionProcessing.ts) | `yarn subscriptions:setup`: asks for the two required settings, checks them, saves them to `backend/.subscriptions/settings.env`. |
 | [`../../test/jobs/`](../../test/jobs/) | Tests: `yarn test:jobs` runs the job and setup against a fake `pi-backend` (no network, nothing spent). |
