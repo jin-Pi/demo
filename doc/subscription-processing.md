@@ -95,6 +95,15 @@ The output has one line per batch, then a summary:
   period late). The contract turns auto-renew off for those subscriptions without charging them.
 - **skipped**: not due yet, or not auto-renewing.
 
+**Known issue: a subscriber just above the minimum balance fails the whole batch.** Pi's RPC currently simulates
+with a higher minimum account balance (1 Pi for an account without subentries) than the network enforces (0.98 Pi).
+If a subscriber's balance after the charge would fall between the two, the preview counts that charge as failed, but
+the network lets it go through. The transaction wasn't prepared for that write, so the whole batch fails on chain
+(`transaction_failed`, `txFailed: invokeHostFunctionTrapped`): nobody in it is charged and the merchant pays the
+fees. Every later run fails that batch the same way until the subscriber's balance changes. To collect the others,
+run the job once with `SUBSCRIPTION_PROCESS_BATCH_SIZE=1`, so only that subscription's own transaction fails (each
+batch pays its own fee). Subscribers who keep at least 1 Pi plus the price aren't affected.
+
 Each range shows the requested offsets; the final batch can contain fewer subscriptions. The summary uses the
 latest subscription count, which can change while the job is paging through the service.
 
