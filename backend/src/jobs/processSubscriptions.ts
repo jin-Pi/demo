@@ -154,7 +154,8 @@ async function run(settings: Settings): Promise<boolean> {
 // run. Each part is simulated first, as usual, and sent only if something in it is due. One subscription that
 // keeps failing in a batch of n costs at most 2 * ceil(log2(n)) transactions more than the batch itself (at most
 // 11 in all for the default batch size of 20); pi-backend's own retry can add one fee per failed transaction. If
-// every subscription in the batch fails, it is at most 2n - 1 transactions.
+// every subscription in the batch fails, it is at most 2n - 1 transactions. (Subscriptions added to the range during
+// the split are run in parts of their own; see splitBatch.)
 async function runBatch(
   settings: Settings,
   state: RunState,
@@ -227,7 +228,17 @@ async function splitBatch(
   const first = await runBatch(settings, state, offset, half);
   if (first === "stop") return "stop";
   const second = await runBatch(settings, state, offset + half, size - half);
-  return second === "stop" ? "stop" : "failed";
+  if (second === "stop") return "stop";
+  // The size above came from the latest count before the failed transaction. Each part reports the service's
+  // current total, so subscriptions added since then that fall in this range are run too, as the whole batch would
+  // have: the outer loop moves on past the range.
+  for (let start = offset + size; start < Math.min(offset + limit, state.total); ) {
+    const end = Math.min(offset + limit, state.total);
+    log(`The service now has ${state.total} subscription(s): also running [${start}, ${end}).`);
+    if ((await runBatch(settings, state, start, end - start)) === "stop") return "stop";
+    start = end;
+  }
+  return "failed";
 }
 
 function simulate({ merchantSecret, serviceId }: Settings, offset: number, limit: number): Promise<BatchResult> {

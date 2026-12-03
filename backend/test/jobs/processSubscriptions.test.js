@@ -231,6 +231,16 @@ describe("processSubscriptions: splitting a batch that failed on chain", { concu
     assert.match(r.out, /charged 2, failed 0, skipped 0 of 3/);
   });
 
+  it("also runs subscriptions added to the range during a split, which the outer loop moves past", async () => {
+    // Counted 15, then 17: [15, 17) belongs to the failed batch [0, 20) but not to its halves [0, 8) and [8, 15).
+    const r = await job({}, { env: { FAKE_TOTAL: "15", FAKE_TOTAL_LATER: "17", FAKE_EVERY_DUE: "1", FAKE_BAD: "[3]" } });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /running \[0, 8\) and \[8, 15\) separately/);
+    assert.match(r.out, /The service now has 17 subscription\(s\): also running \[15, 17\)\./);
+    assert.equal(r.count("FAKE submit 15 ok (limit 2)"), 1);
+    assert.match(r.out, /charged 16, failed 0, skipped 0 of 17 subscription\(s\); 1 batch\(es\) failed, including 1 subscription\(s\) that failed on chain on their own \(offset 3\)/);
+  });
+
   it("charges every part of a batch whose first split succeeds, and still reports the batch", async () => {
     const r = await job({ 0: ["transaction_failed", "ok"] });
     assert.equal(r.count("FAKE submit 0 transaction_failed (limit 20)"), 1);
