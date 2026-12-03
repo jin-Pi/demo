@@ -156,9 +156,9 @@ it. That's fine for this demo; in production, run the job in a separate containe
 is the only one given the secret.
 
 Pick an interval that, with the duration of a run, fits inside your service's billing period. The next run
-starts after the previous one ends and the interval elapses. The job only exits over a bad setting, which a
-restart can't fix: PM2 starts it again after a minute, and after 16 such quick exits stops trying (the API keeps
-running). Fix the setting and restart the backend container. Runs never overlap within one container: if you run several
+starts after the previous one ends and the interval elapses. If the job exits, PM2 waits a minute before restarting it.
+If a setting causes repeated exits, fix it and run `docker-compose up -d backend` to apply the updated configuration.
+Runs never overlap within one container: if you run several
 backend containers (replicas, or several hosts), give the job's settings to only one of them, or their runs
 will overlap (see [Your own server](#your-own-server)).
 

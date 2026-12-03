@@ -10,9 +10,8 @@ const apps = [{
 
 // Scheduled job that collects due subscription renewals (see doc/subscription-processing.md). It runs its own
 // loop (--start): once when the container starts, then SUBSCRIPTION_PROCESS_EVERY_MINUTES (default 60) after each
-// run ends, so runs never overlap and a long run is never cut short. It only exits over a bad setting, which a
-// restart can't fix: PM2 starts it again after a minute, and after 16 such quick exits marks it errored and stops
-// trying. Fix the setting and restart the container.
+// run ends, so runs never overlap and a long run is never cut short. When the job exits, PM2 waits a minute
+// before restarting it. If a setting causes repeated exits, fix it and recreate the container to load the new value.
 // It is only scheduled once PI_SUBSCRIPTION_SERVICE_ID and PI_MERCHANT_SECRET are both set (docker-compose.yml
 // passes them from backend/.env.subscriptions; blank counts as not set, as in the job itself), so the app runs as
 // before without them. Default to simulate even if the container was started without Compose or the mode contains

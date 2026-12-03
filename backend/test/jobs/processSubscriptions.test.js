@@ -392,6 +392,7 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.equal(read(path.join(r.dir, ".env")), rootEnv);
     assert.equal(read(path.join(r.dir, "backend/.env")), backendEnv);
     assert.match(r.out, /Saved to backend[/\\]\.env\.subscriptions/);
+    assert.match(r.out, /`docker-compose up -d --build backend` from the repository root/);
     assert.doesNotMatch(r.out, /Note:/);
     assert.ok(!r.out.includes(SECRET), "the secret is never printed");
   });

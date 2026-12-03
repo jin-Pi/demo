@@ -155,8 +155,8 @@ async function main(): Promise<number> {
     console.log("\nNext:");
     console.log("  yarn subscriptions:preview   see what would be charged (spends nothing)");
     console.log("  yarn subscriptions:start     start collecting renewals on a schedule (Ctrl-C to stop)");
-    console.log("Docker: `docker compose up -d --build backend` from the repository root picks up the same file");
-    console.log("(as a preview until you set SUBSCRIPTION_PROCESS_MODE=submit in the root .env).");
+    console.log("Docker: run `docker-compose up -d --build backend` from the repository root to use the same file.");
+    console.log("Docker defaults to preview. Set SUBSCRIPTION_PROCESS_MODE=submit in the root .env to collect renewals.");
     return 0;
   } finally {
     close();
