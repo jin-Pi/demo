@@ -18,14 +18,13 @@ import path from "path";
 const BACKEND = path.resolve(__dirname, "../..");
 
 // The folder and file `yarn subscriptions:setup` owns. The file holds only PI_MERCHANT_SECRET and
-// PI_SUBSCRIPTION_SERVICE_ID, and setup replaces it whole each time. docker-compose.yml mounts the folder read-only
-// at /usr/src/app/.subscriptions in the backend container, which is the same place relative to the built code
-// (/usr/src/app/build/jobs), so local runs and the container find the file the same way.
+// PI_SUBSCRIPTION_SERVICE_ID. docker-compose.yml mounts the folder read-only at /usr/src/app/.subscriptions, the same
+// place relative to the built code, so local runs and the container find the file the same way.
 export const SETUP_DIRECTORY = path.join(BACKEND, ".subscriptions");
 export const SETUP_FILE = path.join(SETUP_DIRECTORY, "settings.env");
 
-// Open without blocking so PM2 startup and setup's legacy scan can reject named pipes without waiting for a
-// writer. Check the open file so an atomic replacement can't change what we inspect and read.
+// Opens without blocking and checks the open file, so a named pipe is refused instead of waiting for a writer, and
+// an atomic replacement can't change what is checked and read.
 export function readRegularSettingsFile(file: string): Buffer {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
@@ -38,8 +37,24 @@ export function readRegularSettingsFile(file: string): Buffer {
   }
 }
 
-export function readSetupSettings(): Record<string, string> {
-  return dotenv.parse(readRegularSettingsFile(SETUP_FILE));
+// Every raw setting, each from the first place that has it: the environment (even when blank there), then setup's
+// file, then backend/.env. Both files are optional. Used by the job and by the Docker PM2 config. It never changes
+// process.env, so the PM2 config can pass the secret to the job alone. onUnreadable hears about a file that exists
+// but can't be read, by its path and error code only.
+export function readSettingSources(onUnreadable?: (file: string, code: string) => void): Record<string, string> {
+  const fromFile = (file: string) => {
+    try {
+      return dotenv.parse(readRegularSettingsFile(file));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") onUnreadable?.(file, code || "unreadable");
+      return {};
+    }
+  };
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+  return { ...fromFile(path.join(BACKEND, ".env")), ...fromFile(SETUP_FILE), ...environment };
 }
 
 // What setup and the job accept. setup checks them before writing, so the file only ever holds these characters.
@@ -65,22 +80,12 @@ export type Settings = {
   mode: Mode;
 };
 
-const env = (name: string) => (process.env[name] || "").trim();
+// One setting, trimmed, or "" when it isn't set anywhere.
+const setting = (sources: Record<string, string>, name: string) => (sources[name] || "").trim();
 
 // The settings every run needs. `simulate` (the --simulate flag) wins over SUBSCRIPTION_PROCESS_MODE.
-export function readSettings(simulate = false): Settings {
-  // First match wins: environment, then setup's settings file, then backend/.env.
-  for (const file of [SETUP_FILE, path.join(BACKEND, ".env")]) {
-    try {
-      const settings = dotenv.parse(readRegularSettingsFile(file));
-      for (const [name, value] of Object.entries(settings)) {
-        if (!Object.prototype.hasOwnProperty.call(process.env, name)) process.env[name] = value;
-      }
-    } catch {
-      // Both files are optional. Continue with the remaining sources.
-    }
-  }
-
+export function readSettings(sources: Record<string, string>, simulate = false): Settings {
+  const env = (name: string) => setting(sources, name);
   const merchantSecret = env("PI_MERCHANT_SECRET");
   const serviceId = env("PI_SUBSCRIPTION_SERVICE_ID");
 
@@ -116,11 +121,11 @@ export function readSettings(simulate = false): Settings {
 
 // The interval for a job that keeps running, in minutes: the --every flag, else SUBSCRIPTION_PROCESS_EVERY_MINUTES.
 // Only read when the job keeps running, so a one-off run never fails over it.
-export function readEveryMinutes(flag?: string): number {
+export function readEveryMinutes(sources: Record<string, string>, flag?: string): number {
   const [name, text] =
     flag !== undefined
       ? ["--every", flag]
-      : ["SUBSCRIPTION_PROCESS_EVERY_MINUTES", env("SUBSCRIPTION_PROCESS_EVERY_MINUTES")];
+      : ["SUBSCRIPTION_PROCESS_EVERY_MINUTES", setting(sources, "SUBSCRIPTION_PROCESS_EVERY_MINUTES")];
   return wholeNumber(
     name,
     text,

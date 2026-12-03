@@ -21,7 +21,7 @@
 
 import { parseArgs } from "util";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
-import { readEveryMinutes, readSettings, Settings } from "./subscriptionSettings";
+import { readEveryMinutes, readSettingSources, readSettings, Settings } from "./subscriptionSettings";
 
 type Totals = { charged: number; failed: number; skipped: number };
 // What one call of process returns: the batch's counts and how many subscriptions the service has right now.
@@ -260,11 +260,12 @@ async function main(): Promise<number> {
     },
   });
   // Bad flags or settings stop the job right away, even when it's meant to keep running.
-  const settings = readSettings(values.simulate);
+  const sources = readSettingSources();
+  const settings = readSettings(sources, values.simulate);
   const keepRunning = values.start || values.every !== undefined;
 
   if (!keepRunning) return (await run(settings)) ? 0 : 1;
-  const everyMinutes = readEveryMinutes(values.every);
+  const everyMinutes = readEveryMinutes(sources, values.every);
 
   // One run at a time: the next run starts `everyMinutes` after the previous one ends, so runs never overlap.
   // A run that fails is reported on stderr with a line of its own ("RUN FAILED"), for alerts on the logs.
