@@ -187,8 +187,9 @@ async function countSubscriptions(settings: Settings): Promise<number> {
   }
 }
 
-// Runs one batch and logs what it did. It's simulated first (free); in submit mode it's only sent when the
-// simulation would charge someone or turn someone's auto-renew off, so a batch with nothing due costs no fee.
+// Runs one batch and logs what it did. In submit mode, the job calls the SDK to send only if its preview would
+// charge someone or turn someone's auto-renew off. State can change after that preview, so a transaction that
+// lands can pay a fee even if it changes no subscriptions.
 async function processBatch(settings: Settings, offset: number, range: string): Promise<BatchResult> {
   const { merchantSecret, serviceId, batchSize, mode } = settings;
   const simulated = await simulate(settings, offset, batchSize);

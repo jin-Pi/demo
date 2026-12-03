@@ -65,10 +65,12 @@ Both ways of running the job read it:
 `.env` before, remove those assignments and run `yarn subscriptions:setup` again (setup flags possible leftovers). The
 Docker deployment no longer reads them from the root `.env`, so the job isn't scheduled until the new file exists.
 
-The merchant wallet pays the transaction fees, so keep it funded. Each batch is simulated first (free) and only
-sent when something in it is due, so a batch with nothing due costs nothing. A batch that is sent costs about
-0.01–0.02 Pi on Pi Testnet. A batch that fails can cost up to 3 fees in one run: `pi-backend` retries some on-chain
-failures once itself (2 fees), and the job retries a failure once more only when `pi-backend` didn't (1 + 2 fees).
+The merchant wallet pays the transaction fees, so keep it funded. The job previews each batch for free and
+submits it only if the preview shows a renewal or an auto-renew change. If the subscriptions change after
+the preview, a transaction can still land and cost a fee without processing a renewal. An included transaction
+costs about 0.01–0.02 Pi on Pi Testnet. A batch that fails can cost up to 3 fees in one run: `pi-backend`
+retries some on-chain failures once itself (2 fees), and the job retries a failure once more only when
+`pi-backend` didn't (1 + 2 fees).
 No subscriber is charged by a failed transaction.
 
 ## Run it once
@@ -119,8 +121,14 @@ When a batch fails, what the job does depends on whether the transaction could h
 Running the job again is otherwise safe, because the contract only charges subscriptions that are due.
 
 If the job is stopped (Ctrl-C, or the container stopping) while a batch is being sent, it waits for that call to
-finish (at most about 4 minutes) and logs its txid before it stops. The Docker deployment allows for that wait. Stop it again to exit right away; the log then says which batch was in
-flight, and its transaction may still land.
+finish (at most about 4 minutes) and logs its txid before it stops. The Docker deployment allows for that wait.
+A second signal to the job stops it immediately. The log says which batch was in flight, and its transaction
+may still land.
+
+To use Ctrl-C for both interrupts in a terminal, run `yarn build` and then
+`node build/jobs/processSubscriptions.js --start` from `backend/`. When you use `yarn subscriptions:start`,
+Yarn can return control to your shell after the first Ctrl-C while the job is still finishing the batch. Wait
+for the job's final log line before starting it again.
 
 ## Schedule it
 

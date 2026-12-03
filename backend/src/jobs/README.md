@@ -72,8 +72,10 @@ then `backend/.env.subscriptions`, then `backend/.env`. If an earlier version of
 | `SUBSCRIPTION_PROCESS_MODE` | `submit` (Docker: `simulate`) | `simulate` previews only and spends nothing. |
 
 **Costs:** the merchant wallet pays each transaction's fee (about 0.01–0.02 Pi per batch on Pi Testnet), so
-keep it funded. A batch with nothing due isn't sent, so it costs nothing. A batch that fails can cost up to 3
-fees in one run (`pi-backend`'s own retry plus the job's), and nobody is charged by a failed transaction.
+keep it funded. The job skips submission when the preview shows no renewals or auto-renew changes. If the
+subscriptions change after the preview, a transaction can still land and cost a fee without processing a
+renewal. A batch that fails can cost up to 3 fees in one run (`pi-backend`'s own retry plus the job's), and nobody
+is charged by a failed transaction.
 
 ## On a server
 
