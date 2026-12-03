@@ -204,6 +204,16 @@ async function splitBatch(
   range: string,
   err: unknown,
 ): Promise<"failed" | "stop"> {
+  // The SDK simulates again before sending. If the job's preview saw just one subscription in a wider range,
+  // refresh the count before giving up: that transaction may have included newer subscriptions too.
+  if (limit > 1 && state.total === offset + 1) {
+    try {
+      state.total = (await simulate(settings, 0, 0)).total;
+    } catch (err) {
+      log(`${range} couldn't refresh the subscription count: ${describeError(err)}`);
+    }
+    if (shutdown) return shutdown;
+  }
   // Only the subscriptions that exist (as of the latest count) are split, so a short last batch splits less.
   const size = Math.min(limit, state.total - offset);
   if (size <= 0) {
@@ -211,6 +221,10 @@ async function splitBatch(
     return "failed";
   }
   if (size === 1) {
+    if (limit > 1) {
+      log(`${range} has one subscription left at offset ${offset} as of the latest count: nothing to split.`);
+      return "failed";
+    }
     const txid = err instanceof PiSubscriptionError && err.txid ? `txid ${err.txid}` : "no txid";
     const detail = err instanceof PiSubscriptionError && err.detail ? `, ${err.detail}` : "";
     log(

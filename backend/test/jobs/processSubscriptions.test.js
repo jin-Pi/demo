@@ -239,6 +239,35 @@ describe("processSubscriptions: splitting a batch that failed on chain", { concu
     assert.match(r.out, /charged 2, failed 0, skipped 0 of 3 .*\(offset 2\)/);
   });
 
+  it("refreshes the count when a wider failed transaction previewed just one subscription", async () => {
+    const r = await job({}, {
+      env: {
+        FAKE_TOTAL: "1",
+        FAKE_TOTAL_LATER: "3",
+        FAKE_TOTAL_LATER_AFTER_CALLS: "2",
+        FAKE_EVERY_DUE: "1",
+        FAKE_BAD: "[2]",
+      },
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.equal(r.count("FAKE count"), 2);
+    assert.equal(r.count("FAKE submit 0 ok (limit 2)"), 1);
+    assert.match(r.out, /charged 2, failed 0, skipped 0 of 3 .*\(offset 2\)/);
+    assert.doesNotMatch(r.out, /Subscription at offset 0 failed on chain on its own/);
+  });
+
+  for (const refresh of ["ok", "rpc_error"]) {
+    it(`doesn't call a wider failed transaction isolated or resend it when the count refresh returns ${refresh}`, async () => {
+      const r = await job({}, {
+        env: { FAKE_TOTAL: "1", FAKE_BAD: "[0]", FAKE_COUNT_STEPS: JSON.stringify(["ok", refresh]) },
+      });
+      assert.equal(r.code, 1, r.out);
+      assert.equal(r.count("FAKE count"), 2);
+      assert.equal(r.count("FAKE submit"), 1);
+      assert.doesNotMatch(r.out, /failed on chain on (its|their) own/);
+    });
+  }
+
   it("also runs subscriptions added to the range during a split, which the outer loop moves past", async () => {
     // The count, preview and failed submit see 17. The split sees three more in the original range.
     const r = await job({}, {
