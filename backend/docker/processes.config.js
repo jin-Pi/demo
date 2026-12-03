@@ -30,19 +30,15 @@ const apps = [{
 // takes at most about 221 s from the moment it starts: up to 30 s to load the account before the transaction's 180 s
 // validity window is set, then the window, then up to 11 s more of polling for the result (pi-backend's own retry
 // shares that window). 240 s leaves some margin. docker-compose.yml's stop_grace_period must stay longer than this.
-const fs = require("fs");
-const path = require("path");
-const dotenv = require("dotenv");
-
-const SETTINGS_FILE = path.join(__dirname, ".subscriptions", "settings.env");
+const { SETUP_FILE, readSetupSettings } = require("./build/jobs/subscriptionSettings.js");
 
 // The mounted file's settings, or none when it's missing. Never stops the app, and never prints a value.
 function readSettingsFile() {
   try {
-    return dotenv.parse(fs.readFileSync(SETTINGS_FILE));
+    return readSetupSettings();
   } catch (err) {
     if (err.code !== "ENOENT") {
-      console.error(`Subscription job not scheduled: couldn't read ${SETTINGS_FILE} (${err.code || "unreadable"}).`);
+      console.error(`Couldn't read subscription settings ${SETUP_FILE} (${err.code || "unreadable"}).`);
     }
     return {};
   }

@@ -3,7 +3,7 @@
 // never read or written.
 const { after, describe, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -11,6 +11,14 @@ const path = require("node:path");
 const BACKEND = path.resolve(__dirname, "../..");
 const FAKE = path.join(__dirname, "fakePiBackend.js");
 const SECRET = "S" + "A".repeat(55);
+
+function createSettingsPipe(dir) {
+  const folder = path.join(dir, "backend/.subscriptions");
+  fs.mkdirSync(folder);
+  const file = path.join(folder, "settings.env");
+  execFileSync("mkfifo", [file]);
+  return file;
+}
 
 // A copy of build/ in a temporary backend folder (setup writes ../../.subscriptions/settings.env relative to the
 // built file). Every sandbox is removed once all the tests have run.
@@ -397,6 +405,7 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.equal(read(path.join(r.dir, "backend/.env")), backendEnv);
     assert.match(r.out, /Saved to backend[/\\]\.subscriptions[/\\]settings\.env/);
     assert.match(r.out, /`docker-compose up -d --build --force-recreate backend` from the repository root/);
+    assert.match(r.out, /project network needs to be recreated, see doc\/subscription-processing\.md/);
     assert.doesNotMatch(r.out, /Note:/);
     assert.ok(!r.out.includes(SECRET), "the secret is never printed");
   });
@@ -483,6 +492,17 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /isn't a folder/);
     assert.equal(read(setupDirectory(r.dir)), "x\n");
+  });
+
+  it("refuses a named pipe where the settings file should be", { skip: process.platform === "win32" }, async () => {
+    const r = await run("setupSubscriptionProcessing.js", {
+      input: `${SECRET}\n42\n`,
+      prepare: createSettingsPipe,
+      stopAfterMs: 3000,
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /isn't a regular file/);
+    assert.ok(fs.lstatSync(setupFile(r.dir)).isFIFO());
   });
 
   it("points out the file an earlier version of setup wrote, without changing or printing it", async () => {
@@ -614,6 +634,21 @@ describe("settings files", { concurrency: true }, () => {
     assert.match(r.out, /Processing service 98/);
   });
 
+  it("falls back to backend/.env if the setup file is a named pipe", { skip: process.platform === "win32" }, async () => {
+    const r = await job({}, {
+      args: ["--simulate"],
+      env: unset,
+      prepare: (dir) => {
+        createSettingsPipe(dir);
+        fs.writeFileSync(path.join(dir, "backend/.env"), `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=98\n`);
+      },
+      stopAfterMs: 3000,
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Processing service 98/);
+    assert.equal(r.count("FAKE submit"), 0);
+  });
+
   it("prefers the environment, then backend/.subscriptions/settings.env, then backend/.env", async () => {
     const both = files(
       "PI_SUBSCRIPTION_SERVICE_ID=2\n",
@@ -701,20 +736,23 @@ describe("Docker: docker/processes.config.js", () => {
   // Loads the config the way the container does: from a folder that has node_modules and, when settings is given,
   // .subscriptions/settings.env next to it (docker-compose.yml mounts backend/.subscriptions there).
   const load = (env, settings) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subscription-pm2-"));
-    sandboxes.push(dir);
-    fs.copyFileSync(path.join(BACKEND, "docker/processes.config.js"), path.join(dir, "processes.config.js"));
-    fs.symlinkSync(path.join(BACKEND, "node_modules"), path.join(dir, "node_modules"));
-    if (settings !== undefined) {
-      fs.mkdirSync(path.join(dir, ".subscriptions"));
-      fs.writeFileSync(path.join(dir, ".subscriptions/settings.env"), settings);
+    const dir = sandbox();
+    const backend = path.join(dir, "backend");
+    fs.copyFileSync(path.join(BACKEND, "docker/processes.config.js"), path.join(backend, "processes.config.js"));
+    if (typeof settings === "function") {
+      settings(dir);
+    } else if (settings !== undefined) {
+      fs.mkdirSync(path.join(backend, ".subscriptions"));
+      fs.writeFileSync(path.join(backend, ".subscriptions/settings.env"), settings);
     }
     const script = `console.log(JSON.stringify(require("./processes.config.js").apps))`;
-    const result = require("node:child_process").spawnSync(process.execPath, ["-e", script], {
-      cwd: dir,
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: backend,
       env: { PATH: process.env.PATH, ...env },
       encoding: "utf8",
+      timeout: 3000,
     });
+    assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     return { apps: JSON.parse(result.stdout), stderr: result.stderr };
   };
@@ -778,18 +816,16 @@ describe("Docker: docker/processes.config.js", () => {
 
   it("starts the app without the job when the file can't be read, and prints no value", () => {
     // A folder where the file should be stands in for any read error (permissions are ignored when run as root).
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subscription-pm2-"));
-    sandboxes.push(dir);
-    fs.copyFileSync(path.join(BACKEND, "docker/processes.config.js"), path.join(dir, "processes.config.js"));
-    fs.symlinkSync(path.join(BACKEND, "node_modules"), path.join(dir, "node_modules"));
-    fs.mkdirSync(path.join(dir, ".subscriptions/settings.env"), { recursive: true });
-    const result = require("node:child_process").spawnSync(
-      process.execPath,
-      ["-e", `console.log(JSON.stringify(require("./processes.config.js").apps.map((app) => app.name)))`],
-      { cwd: dir, env: { PATH: process.env.PATH }, encoding: "utf8" },
-    );
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), ["demoapp-backend"]);
-    assert.match(result.stderr, /Subscription job not scheduled: couldn't read .* \(EISDIR\)/);
+    const { apps: list, stderr } = load({}, (dir) => {
+      fs.mkdirSync(path.join(dir, "backend/.subscriptions/settings.env"), { recursive: true });
+    });
+    assert.deepEqual(list.map((app) => app.name), ["demoapp-backend"]);
+    assert.match(stderr, /Couldn't read subscription settings .* \(not a regular file\)/);
+  });
+
+  it("starts the API without blocking when the settings path is a named pipe", { skip: process.platform === "win32" }, () => {
+    const { apps: list, stderr } = load({}, createSettingsPipe);
+    assert.deepEqual(list.map((app) => app.name), ["demoapp-backend"]);
+    assert.match(stderr, /Couldn't read subscription settings .* \(not a regular file\)/);
   });
 });

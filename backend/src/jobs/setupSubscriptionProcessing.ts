@@ -187,6 +187,7 @@ async function main(): Promise<number> {
     // Recreate, not just `up -d`: Compose can't see a change inside a mounted folder, so it would keep the old job.
     console.log("Docker: run `docker-compose up -d --build --force-recreate backend` from the repository root to use");
     console.log("the same file (the container reads it when it starts).");
+    console.log("If Compose says the project network needs to be recreated, see doc/subscription-processing.md.");
     console.log("Docker defaults to preview. Set SUBSCRIPTION_PROCESS_MODE=submit in the root .env to collect renewals.");
     return 0;
   } finally {

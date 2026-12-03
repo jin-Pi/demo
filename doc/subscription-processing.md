@@ -168,6 +168,11 @@ optional settings. After setup changes `backend/.subscriptions/settings.env`, ru
 `docker-compose up -d --force-recreate backend`: the file is read when the container starts, and Compose can't see
 a change inside the mounted folder, so a plain `up -d` keeps the running container.
 
+If Docker Compose 1.27.4 on Docker Engine 29 reports that the project network needs to be recreated
+(`com.docker.network.enable_ipv6`), run `docker-compose down` and then `docker-compose up -d --build`
+from the repository root. This stops and restarts the full stack, including the API. The database
+keeps its data in the host directory mounted by Compose.
+
 **Who can see the secret.** Only the backend container gets the folder. Inside it, PM2 passes
 `PI_MERCHANT_SECRET` to the job's process only: it isn't in the container's environment, the API workers'
 environment or `docker inspect`. But the API workers run as the same user in the same container, so they (or
@@ -177,8 +182,7 @@ one given the secret.
 
 Pick an interval that, with the duration of a run, fits inside your service's billing period. The next run
 starts after the previous one ends and the interval elapses. If the job exits, PM2 waits a minute before restarting it.
-If a setting causes repeated exits, fix it and run `docker-compose up -d --force-recreate backend` to apply the
-updated configuration.
+If a setting causes repeated exits, fix it and recreate the backend as described above.
 Runs never overlap within one container: if you run several
 backend containers (replicas, or several hosts), give the job's settings to only one of them, or their runs
 will overlap (see [Your own server](#your-own-server)).
