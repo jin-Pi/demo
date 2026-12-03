@@ -5,5 +5,3 @@ build
 .env
 # Written by `yarn subscriptions:setup` (with its temporary files): holds the merchant secret seed.
 /.subscriptions/
-# Where earlier versions of setup saved it.
-/.env.subscriptions*

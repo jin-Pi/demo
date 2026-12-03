@@ -8,19 +8,8 @@ import fs from "fs";
 import path from "path";
 import readline from "readline";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
-import {
-  readRegularSettingsFile,
-  SEED_PATTERN,
-  SERVICE_ID_PATTERN,
-  SETUP_DIRECTORY,
-  SETUP_FILE,
-} from "./subscriptionSettings";
+import { SEED_PATTERN, SERVICE_ID_PATTERN, SETUP_DIRECTORY, SETUP_FILE } from "./subscriptionSettings";
 
-const BACKEND = path.dirname(SETUP_DIRECTORY);
-const REPOSITORY_ROOT = path.resolve(BACKEND, "..");
-const SETTING_NAMES = ["PI_MERCHANT_SECRET", "PI_SUBSCRIPTION_SERVICE_ID"];
-// Where an earlier version of setup saved the settings. Nothing reads it any more.
-const EARLIER_SETUP_FILE = path.join(BACKEND, ".env.subscriptions");
 const shown = (file: string) => path.relative(process.cwd(), file);
 
 // Reads answers one line at a time. Works when typing and when the answers are piped in.
@@ -142,38 +131,6 @@ async function checkOwnership(merchantSecret: string, serviceId: string): Promis
   }
 }
 
-// Earlier versions saved these settings in backend/.env or the root .env. A line match can also be part of a
-// quoted multiline value, so use it only to identify files the user can check.
-function filesWithPossibleLeftovers(): string[] {
-  const names = SETTING_NAMES.join("|");
-  const assignment = new RegExp(String.raw`^[ \t]*(?:export[ \t]+)?(?:${names})[ \t]*[=:][ \t]*\S`, "m");
-  return [path.join(BACKEND, ".env"), path.join(REPOSITORY_ROOT, ".env")]
-    .filter((file) => {
-      try {
-        return assignment.test(readRegularSettingsFile(file).toString("utf8"));
-      } catch {
-        return false;
-      }
-    })
-    .map(shown);
-}
-
-// Points out where earlier versions of setup left the secret, without changing or printing those files.
-function pointOutLeftovers() {
-  if (fs.lstatSync(EARLIER_SETUP_FILE, { throwIfNoEntry: false })) {
-    console.log(
-      `Note: ${shown(EARLIER_SETUP_FILE)} is from an earlier version of setup and is no longer read. ` +
-        "It holds a merchant secret seed: delete it.",
-    );
-  }
-  for (const file of filesWithPossibleLeftovers()) {
-    console.log(
-      `Note: Check ${file} for standalone PI_MERCHANT_SECRET or PI_SUBSCRIPTION_SERVICE_ID assignments ` +
-        "from an earlier setup. Remove them if present.",
-    );
-  }
-}
-
 function printNextSteps() {
   console.log("\nNext:");
   console.log("  yarn subscriptions:preview   see what would be charged (spends nothing)");
@@ -208,7 +165,6 @@ async function main(): Promise<number> {
 
     writeSetupFile(merchantSecret, serviceId);
     console.log(`Saved to ${shown(SETUP_FILE)} (only you can read it).`);
-    pointOutLeftovers();
     printNextSteps();
     return 0;
   } finally {

@@ -514,57 +514,6 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.ok(fs.lstatSync(setupFile(r.dir)).isFIFO());
   });
 
-  it("points out the file an earlier version of setup wrote, without changing or printing it", async () => {
-    const old = `PI_MERCHANT_SECRET=S${"D".repeat(55)}\nPI_SUBSCRIPTION_SERVICE_ID=5\n`;
-    const r = await setup([SECRET, "42"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, "backend/.env.subscriptions"), old, { mode: 0o600 });
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /Note: backend[/\\]\.env\.subscriptions is from an earlier version of setup .* delete it/);
-    assert.equal(read(path.join(r.dir, "backend/.env.subscriptions")), old);
-    assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
-    assert.ok(!r.out.includes(old.slice(19, 75)) && !r.out.includes(SECRET), "no seed is printed");
-  });
-
-  it("points out settings left in the .env files by earlier versions, without changing or printing them", async () => {
-    const old = `S${"C".repeat(55)}`;
-    const r = await setup([SECRET, "42"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, ".env"), `MONGODB_PASSWORD=x\nPI_MERCHANT_SECRET=${old}\n`);
-      fs.writeFileSync(path.join(dir, "backend/.env"), "export PI_SUBSCRIPTION_SERVICE_ID = 7\n");
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.equal(r.count("Note:"), 2, r.out);
-    assert.match(r.out, /Note: Check \.env for standalone/);
-    assert.match(r.out, /Note: Check backend[/\\]\.env for standalone/);
-    assert.equal(read(path.join(r.dir, ".env")), `MONGODB_PASSWORD=x\nPI_MERCHANT_SECRET=${old}\n`);
-    assert.ok(!r.out.includes(old) && !r.out.includes(SECRET), "no seed is printed");
-  });
-
-  it("describes a matching line in a multiline value as a possible leftover", async () => {
-    const rootEnv = "MONGODB_PASSWORD='first line\nPI_SUBSCRIPTION_SERVICE_ID=7\nlast line'\n";
-    const r = await setup([SECRET, "42"], {}, (dir) => {
-      fs.writeFileSync(path.join(dir, ".env"), rootEnv);
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /Check \.env for standalone .* assignments from an earlier setup/);
-    assert.equal(read(path.join(r.dir, ".env")), rootEnv);
-  });
-
-  it("finishes setup when legacy dotenv paths are named pipes", { skip: process.platform === "win32" }, async () => {
-    const legacyPaths = [".env", "backend/.env"];
-    const r = await run("setupSubscriptionProcessing.js", {
-      input: `${SECRET}\n42\n`,
-      prepare: (dir) => {
-        for (const file of legacyPaths) execFileSync("mkfifo", [path.join(dir, file)]);
-      },
-      stopAfterMs: 3000,
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
-    assert.match(r.out, /yarn subscriptions:preview/);
-    for (const file of legacyPaths) assert.ok(fs.lstatSync(path.join(r.dir, file)).isFIFO());
-  });
-
   it("disables terminal echo for the seed even when stdout is piped", async () => {
     const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./terminal-stdin.js" }, (dir) => {
       // Model a TTY input without needing a platform-specific command to allocate a pseudo-terminal.
@@ -701,20 +650,6 @@ describe("settings files", { concurrency: true }, () => {
     const fromEnv = await job({}, { args: ["--simulate"], env, prepare: both });
     assert.equal(fromEnv.code, 0, fromEnv.out);
     assert.match(fromEnv.out, /Processing service 1 /);
-  });
-
-  it("no longer reads backend/.env.subscriptions from an earlier version of setup", async () => {
-    const r = await job({}, {
-      args: ["--simulate"],
-      env: unset,
-      prepare: (dir) =>
-        fs.writeFileSync(
-          path.join(dir, "backend/.env.subscriptions"),
-          `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=97\n`,
-        ),
-    });
-    assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /Missing PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID/);
   });
 });
 

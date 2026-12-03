@@ -64,12 +64,6 @@ Both ways of running the job read it:
   `/usr/src/app/.subscriptions`, the same place relative to the built code), and the container's PM2 configuration
   passes the two settings to the job when the container starts. Put the optional settings in the root `.env`.
 
-**Upgrading from an earlier version of this job:** run `yarn subscriptions:setup` again. If you saved the two
-settings in `backend/.env` or the root `.env` before, remove those assignments (setup flags possible leftovers). If
-an earlier setup saved them to `backend/.env.subscriptions`, delete that file once setup has saved the new one:
-nothing reads it any more, and setup points it out but leaves it alone. The Docker deployment reads neither, so
-the job isn't scheduled until the new file exists.
-
 The merchant wallet pays the transaction fees, so keep it funded. The job previews each batch for free and
 submits it only if the preview shows a renewal or an auto-renew change. If the subscriptions change after
 the preview, a transaction can still land and cost a fee without processing a renewal. An included transaction
