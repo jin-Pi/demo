@@ -77,7 +77,8 @@ fees in one run (`pi-backend`'s own retry plus the job's), and nobody is charged
 
 ## On a server
 
-- **Docker deployment:** run `setup` on the server, then `docker-compose up -d --build backend` from the
+- **Docker deployment:** run `setup` on the server (it needs Node.js 22.12 and `yarn install` there, or copy the
+  file from a machine where you ran it), then `docker-compose up -d --build backend` from the
   repository root (see [deployment.md](../../../doc/deployment.md); needs Docker Compose 2.24 or later).
   `docker-compose.yml` passes `backend/.env.subscriptions` to the backend container, which then runs the
   job by itself, every `SUBSCRIPTION_PROCESS_EVERY_MINUTES`, as a preview until you set

@@ -129,7 +129,10 @@ flight, and its transaction may still land.
 With the [Docker deployment](./deployment.md), the backend container schedules the job itself (with PM2,
 see [`backend/docker/processes.config.js`](../backend/docker/processes.config.js)). Run `yarn subscriptions:setup`
 in `backend/` on the server; `docker-compose.yml` passes the `backend/.env.subscriptions` it writes to the backend
-container. Set the optional settings in the `.env` file at the root of the repository:
+container. Setup runs outside Docker, so the server needs Node.js 22.12 or later and `yarn install` in `backend/`
+(the deployment guide installs only Docker). Or run setup in a checkout on another machine and copy the file it
+writes to `backend/.env.subscriptions` on the server, readable only by the user that runs `docker-compose`
+(`chmod 600`). Set the optional settings in the `.env` file at the root of the repository:
 
 ```shell
 # optional, minutes between runs:
@@ -153,8 +156,9 @@ it. That's fine for this demo; in production, run the job in a separate containe
 is the only one given the secret.
 
 Pick an interval that, with the duration of a run, fits inside your service's billing period. The next run
-starts after the previous one ends and the interval elapses. If the job exits (for example
-over a bad setting), PM2 starts it again after a minute. That holds within one container: if you run several
+starts after the previous one ends and the interval elapses. The job only exits over a bad setting, which a
+restart can't fix: PM2 starts it again after a minute, and after 16 such quick exits stops trying (the API keeps
+running). Fix the setting and restart the backend container. Runs never overlap within one container: if you run several
 backend containers (replicas, or several hosts), give the job's settings to only one of them, or their runs
 will overlap (see [Your own server](#your-own-server)).
 
