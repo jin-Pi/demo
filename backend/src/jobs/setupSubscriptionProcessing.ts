@@ -9,7 +9,13 @@ import fs from "fs";
 import path from "path";
 import readline from "readline";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
-import { SEED_PATTERN, SERVICE_ID_PATTERN, SETUP_DIRECTORY, SETUP_FILE } from "./subscriptionSettings";
+import {
+  readRegularSettingsFile,
+  SEED_PATTERN,
+  SERVICE_ID_PATTERN,
+  SETUP_DIRECTORY,
+  SETUP_FILE,
+} from "./subscriptionSettings";
 
 const BACKEND = path.dirname(SETUP_DIRECTORY);
 const REPOSITORY_ROOT = path.resolve(BACKEND, "..");
@@ -129,7 +135,7 @@ function filesWithPossibleLeftovers(): string[] {
   return [path.join(BACKEND, ".env"), path.join(REPOSITORY_ROOT, ".env")]
     .filter((file) => {
       try {
-        return assignment.test(fs.readFileSync(file, "utf8"));
+        return assignment.test(readRegularSettingsFile(file).toString("utf8"));
       } catch {
         return false;
       }

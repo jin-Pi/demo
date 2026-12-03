@@ -24,18 +24,22 @@ const BACKEND = path.resolve(__dirname, "../..");
 export const SETUP_DIRECTORY = path.join(BACKEND, ".subscriptions");
 export const SETUP_FILE = path.join(SETUP_DIRECTORY, "settings.env");
 
-// PM2 also reads this file before starting the API. Opening without blocking lets both callers reject a named
-// pipe before reading. Check the open file so an atomic replacement can't change what we inspect and read.
-export function readSetupSettings(): Record<string, string> {
-  const fd = fs.openSync(SETUP_FILE, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+// Open without blocking so PM2 startup and setup's legacy scan can reject named pipes without waiting for a
+// writer. Check the open file so an atomic replacement can't change what we inspect and read.
+export function readRegularSettingsFile(file: string): Buffer {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
     if (!fs.fstatSync(fd).isFile()) {
       throw Object.assign(new Error("Expected a regular settings file"), { code: "not a regular file" });
     }
-    return dotenv.parse(fs.readFileSync(fd));
+    return fs.readFileSync(fd);
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function readSetupSettings(): Record<string, string> {
+  return dotenv.parse(readRegularSettingsFile(SETUP_FILE));
 }
 
 // What setup and the job accept. setup checks them before writing, so the file only ever holds these characters.
@@ -66,14 +70,16 @@ const env = (name: string) => (process.env[name] || "").trim();
 // The settings every run needs. `simulate` (the --simulate flag) wins over SUBSCRIPTION_PROCESS_MODE.
 export function readSettings(simulate = false): Settings {
   // First match wins: environment, then setup's settings file, then backend/.env.
-  try {
-    for (const [name, value] of Object.entries(readSetupSettings())) {
-      if (!Object.prototype.hasOwnProperty.call(process.env, name)) process.env[name] = value;
+  for (const file of [SETUP_FILE, path.join(BACKEND, ".env")]) {
+    try {
+      const settings = dotenv.parse(readRegularSettingsFile(file));
+      for (const [name, value] of Object.entries(settings)) {
+        if (!Object.prototype.hasOwnProperty.call(process.env, name)) process.env[name] = value;
+      }
+    } catch {
+      // Both files are optional. Continue with the remaining sources.
     }
-  } catch {
-    // The setup file is optional. The required settings can also come from the environment or backend/.env.
   }
-  dotenv.config({ path: path.join(BACKEND, ".env") });
 
   const merchantSecret = env("PI_MERCHANT_SECRET");
   const serviceId = env("PI_SUBSCRIPTION_SERVICE_ID");

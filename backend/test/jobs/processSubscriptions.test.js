@@ -32,10 +32,9 @@ function sandbox() {
   return dir;
 }
 
-// Runs a built job script in a sandbox with the fake pi-backend. Resolves when it exits. It's stopped after
-// stopAfterMs, or with SIGTERM as soon as its output (stdout or stderr) contains stopWhen (a string, or a list of
-// strings: one SIGTERM for each, the first time it appears). prepare(dir) can set up files first. A run that hangs is stopped after
-// 30 s, so it fails the test instead of blocking the suite.
+// Runs a built job script in a sandbox with the fake pi-backend. Resolves when it exits. Sends SIGTERM when its
+// output (stdout or stderr) contains stopWhen (a string or a list of strings, with one signal per match).
+// prepare(dir) can set up files first. A hard timeout still ends the test if the child is stuck in a synchronous read.
 function run(script, { args = [], env = {}, input, stopAfterMs = 30_000, stopWhen = [], prepare } = {}) {
   const pending = [stopWhen].flat();
   const dir = sandbox();
@@ -55,7 +54,7 @@ function run(script, { args = [], env = {}, input, stopAfterMs = 30_000, stopWhe
   child.stdout.on("data", onOutput);
   child.stderr.on("data", onOutput);
   child.stdin.end(input);
-  const timer = setTimeout(() => child.kill(), stopAfterMs);
+  const timer = setTimeout(() => child.kill("SIGKILL"), stopAfterMs);
   return new Promise((resolve) =>
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -551,6 +550,21 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.equal(read(path.join(r.dir, ".env")), rootEnv);
   });
 
+  it("finishes setup when legacy dotenv paths are named pipes", { skip: process.platform === "win32" }, async () => {
+    const legacyPaths = [".env", "backend/.env"];
+    const r = await run("setupSubscriptionProcessing.js", {
+      input: `${SECRET}\n42\n`,
+      prepare: (dir) => {
+        for (const file of legacyPaths) execFileSync("mkfifo", [path.join(dir, file)]);
+      },
+      stopAfterMs: 3000,
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
+    assert.match(r.out, /yarn subscriptions:preview/);
+    for (const file of legacyPaths) assert.ok(fs.lstatSync(path.join(r.dir, file)).isFIFO());
+  });
+
   it("disables terminal echo for the seed even when stdout is piped", async () => {
     const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./terminal-stdin.js" }, (dir) => {
       // Model a TTY input without needing a platform-specific command to allocate a pseudo-terminal.
@@ -656,6 +670,22 @@ describe("settings files", { concurrency: true }, () => {
     });
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /Processing service 98/);
+    assert.equal(r.count("FAKE submit"), 0);
+  });
+
+  it("uses the saved settings when backend/.env is a named pipe", { skip: process.platform === "win32" }, async () => {
+    const save = files(`PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=99\n`);
+    const r = await job({}, {
+      args: ["--simulate"],
+      env: unset,
+      prepare: (dir) => {
+        save(dir);
+        execFileSync("mkfifo", [path.join(dir, "backend/.env")]);
+      },
+      stopAfterMs: 3000,
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Processing service 99/);
     assert.equal(r.count("FAKE submit"), 0);
   });
 
