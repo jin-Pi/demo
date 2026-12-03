@@ -26,8 +26,8 @@ Read [`doc/deployment.md`](./doc/deployment.md) to learn how to deploy this app 
 The backend includes a job that collects subscription renewals with your own service id and merchant wallet.
 From `backend/`, run `yarn subscriptions:setup`, check the results of `yarn subscriptions:preview`, then run
 `yarn subscriptions:start`.
-See [`backend/src/jobs/README.md`](./backend/src/jobs/README.md) for what it does and how to run it, and
-[`doc/subscription-processing.md`](./doc/subscription-processing.md) for the details.
+See [`doc/subscription-processing.md`](./doc/subscription-processing.md) for what it does, its settings and how to
+schedule it.
 
 ## Flows
 

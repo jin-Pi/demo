@@ -24,10 +24,10 @@ yarn subscriptions:preview    # 2. see what would be charged (spends nothing)
 yarn subscriptions:start      # 3. run now, then wait 60 minutes after each run, until Ctrl-C
 ```
 
-`setup` checks on Pi Testnet that the wallet owns the service, then saves both values to
-`backend/.subscriptions/settings.env` (see [Where the settings live](#where-the-settings-live)).
-`yarn subscriptions:run` runs the job once and exits. A one-page overview of the job is in
-[`backend/src/jobs/README.md`](../backend/src/jobs/README.md). On a server, schedule it instead (see
+`setup` checks on Pi Testnet that the wallet owns the service before saving anything, then saves both values to
+`backend/.subscriptions/settings.env` (see [Where the settings live](#where-the-settings-live)). Run it again any
+time to change the wallet or service. `yarn subscriptions:run` runs the job once and exits. Each of these commands
+builds the code first, so there's no separate build step. On a server, schedule the job instead (see
 [Schedule it](#schedule-it)).
 
 ## Configuration
@@ -39,7 +39,7 @@ service and wallet.
 | --- | --- | --- |
 | `PI_MERCHANT_SECRET` | yes | Secret seed (starts with `S`) of the wallet that owns the service. |
 | `PI_SUBSCRIPTION_SERVICE_ID` | yes | Your service's id on the Subscription contract. |
-| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | Minutes between runs, for `yarn subscriptions:start` and the Docker deployment: a whole number from 1 to 35791 (about 24 days). Default `60`. |
+| `SUBSCRIPTION_PROCESS_EVERY_MINUTES` | no | Minutes to wait after a run, for `yarn subscriptions:start` and the Docker deployment: a whole number from 1 to 35791 (about 24 days). Default `60`. |
 | `SUBSCRIPTION_PROCESS_BATCH_SIZE` | no | Subscriptions per transaction. Default `20`. |
 | `SUBSCRIPTION_PROCESS_MODE` | no | `submit` (default) sends transactions. `simulate` only previews each batch and spends nothing. `yarn subscriptions:preview` does the same for one run. The Docker deployment defaults to `simulate`: set `submit` there to start collecting. |
 
@@ -88,10 +88,6 @@ yarn subscriptions:preview   # preview, spends nothing
 yarn subscriptions:run       # collect the renewals that are due, once
 ```
 
-The job reads `PI_MERCHANT_SECRET` and `PI_SUBSCRIPTION_SERVICE_ID` from the environment, from
-`backend/.subscriptions/settings.env` (where `yarn subscriptions:setup` saves them) or from `backend/.env`, in that
-order.
-
 The output has one line per batch, then a summary:
 
 ```text
@@ -101,12 +97,12 @@ The output has one line per batch, then a summary:
 ```
 
 - **charged**: renewals collected.
-- **failed**: charges the contract couldn't make (low balance, used-up allowance, or at least one period
-  late). The contract turns auto-renew off for those subscriptions.
+- **failed**: charges the contract couldn't make (low balance, used-up allowance, or at least one full billing
+  period late). The contract turns auto-renew off for those subscriptions without charging them.
 - **skipped**: not due yet, or not auto-renewing.
 
-Each range shows the requested offsets. The summary uses the latest subscription count, which can change
-while the job is paging through the service.
+Each range shows the requested offsets; the final batch can contain fewer subscriptions. The summary uses the
+latest subscription count, which can change while the job is paging through the service.
 
 The job exits with status `0` when every batch ran and `1` otherwise.
 
@@ -223,8 +219,9 @@ A skipped run logs nothing; the next one collects whatever is due. macOS doesn't
 Cron doesn't load your shell's `PATH`, so replace `/path/to/node/bin` with the folder that `dirname "$(which node)"`
 prints (`yarn` must be in it too, or use its full path).
 
-The job reads `backend/.subscriptions/settings.env` and `backend/.env`, so the variables can live there. Build the backend
-(`yarn build`) after each update so the job runs the current code.
+The settings come from `backend/.subscriptions/settings.env` and `backend/.env` as usual (see
+[Where the settings live](#where-the-settings-live)). Build the backend (`yarn build`) after each update so the
+job runs the current code.
 
 ## Don't run it at the same time as A2U payments from the same wallet
 
