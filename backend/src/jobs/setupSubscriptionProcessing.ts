@@ -108,6 +108,8 @@ function writeSetupFile(merchantSecret: string, serviceId: string) {
   try {
     const fd = fs.openSync(temporaryFile, "wx", 0o600);
     try {
+      // The umask can remove owner permissions too. Set the final mode before replacing the old file.
+      fs.fchmodSync(fd, 0o600);
       fs.writeFileSync(fd, Buffer.from(text));
       fs.fsyncSync(fd);
     } finally {

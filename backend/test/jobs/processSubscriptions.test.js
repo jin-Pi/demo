@@ -429,6 +429,16 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.deepEqual(fs.readdirSync(setupDirectory(r.dir)), ["settings.env"]);
   });
 
+  it("saves readable settings even when the umask removes owner permissions", async () => {
+    const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./restrictive-umask.js" }, (dir) => {
+      fs.writeFileSync(path.join(dir, "restrictive-umask.js"), "process.umask(0o777);\n");
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(mode(setupDirectory(r.dir)), 0o700);
+    assert.equal(mode(setupFile(r.dir)), 0o600);
+    assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
+  });
+
   it("keeps the existing settings when a short write is followed by a write error", async () => {
     const old = `PI_MERCHANT_SECRET=S${"B".repeat(55)}\nPI_SUBSCRIPTION_SERVICE_ID=7\n`;
     const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./limit-settings-write.js" }, (dir) => {
