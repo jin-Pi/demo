@@ -1,7 +1,6 @@
-// `yarn subscriptions:setup`: asks for the two settings the subscription processing job needs, checks them
-// against the Subscription contract, and saves them to backend/.subscriptions/settings.env. Local runs and the
-// Docker deployment (which mounts that folder into the backend container) both read that file. Nothing is saved if
-// the check fails. Run it again any time to change them.
+// `yarn subscriptions:setup`: asks for the merchant secret seed and service id, checks them against the
+// Subscription contract, and saves them to backend/.subscriptions/settings.env, which local runs and the Docker
+// deployment both read. Nothing is saved if a check fails. Run it again any time to change them.
 //
 // Setup owns that folder and file, and rewrites the file whole. It never edits backend/.env or the root .env.
 
@@ -127,6 +126,22 @@ function writeSetupFile(merchantSecret: string, serviceId: string) {
   }
 }
 
+// Checks on Pi Testnet, without sending anything, that the wallet owns the service. Prints why when it doesn't.
+async function checkOwnership(merchantSecret: string, serviceId: string): Promise<boolean> {
+  console.log("\nChecking on Pi Testnet (nothing is sent)...");
+  try {
+    const preview = await SmartContract.Subscription.process(merchantSecret, serviceId, 0, 0, { mode: "simulate" });
+    console.log(`OK: this wallet owns service ${serviceId}, which has ${preview.total} subscription(s).`);
+    return true;
+  } catch (err) {
+    console.log(`Not saved. ${err instanceof PiSubscriptionError ? `${err.code}: ${err.message}` : String(err)}`);
+    if (err instanceof PiSubscriptionError && err.contractErrorName === "NotServiceOwner") {
+      console.log("Use the secret seed of the wallet that registered this service.");
+    }
+    return false;
+  }
+}
+
 // Earlier versions saved these settings in backend/.env or the root .env. A line match can also be part of a
 // quoted multiline value, so use it only to identify files the user can check.
 function filesWithPossibleLeftovers(): string[] {
@@ -143,16 +158,44 @@ function filesWithPossibleLeftovers(): string[] {
     .map(shown);
 }
 
+// Points out where earlier versions of setup left the secret, without changing or printing those files.
+function pointOutLeftovers() {
+  if (fs.lstatSync(EARLIER_SETUP_FILE, { throwIfNoEntry: false })) {
+    console.log(
+      `Note: ${shown(EARLIER_SETUP_FILE)} is from an earlier version of setup and is no longer read. ` +
+        "It holds a merchant secret seed: delete it.",
+    );
+  }
+  for (const file of filesWithPossibleLeftovers()) {
+    console.log(
+      `Note: Check ${file} for standalone PI_MERCHANT_SECRET or PI_SUBSCRIPTION_SERVICE_ID assignments ` +
+        "from an earlier setup. Remove them if present.",
+    );
+  }
+}
+
+function printNextSteps() {
+  console.log("\nNext:");
+  console.log("  yarn subscriptions:preview   see what would be charged (spends nothing)");
+  console.log("  yarn subscriptions:start     start collecting renewals on a schedule (Ctrl-C to stop)");
+  // Recreate, not just `up -d`: Compose can't see a change inside a mounted folder, so it would keep the old job.
+  console.log("Docker: run `docker-compose up -d --build --force-recreate backend` from the repository root to use");
+  console.log("the same file (the container reads it when it starts).");
+  console.log("If Compose says the project network needs to be recreated, see doc/subscription-processing.md.");
+  console.log("Docker defaults to preview. Set SUBSCRIPTION_PROCESS_MODE=submit in the root .env to collect renewals.");
+}
+
+// Prompt, validate, check ownership, write.
 async function main(): Promise<number> {
   const { ask, close } = createPrompter();
   try {
     console.log("Subscription processing setup. You need two things:");
     console.log("  - the secret seed (starts with S) of the wallet that owns your subscription service");
     console.log("  - the service's id\n");
-
     const merchantSecret = await ask("Merchant wallet secret seed (hidden): ", true);
     const serviceId = await ask("Subscription service id: ");
-    // Checked here too (pi-backend checks them as well) because only these characters may go into the file.
+
+    // pi-backend checks them too, but only these characters may go into the file.
     if (!SEED_PATTERN.test(merchantSecret)) {
       console.log("Not saved. The secret seed must be 56 characters starting with S.");
       return 1;
@@ -161,42 +204,12 @@ async function main(): Promise<number> {
       console.log("Not saved. The service id must be a whole number.");
       return 1;
     }
-
-    console.log("\nChecking on Pi Testnet (nothing is sent)...");
-    try {
-      const preview = await SmartContract.Subscription.process(merchantSecret, serviceId, 0, 0, { mode: "simulate" });
-      console.log(`OK: this wallet owns service ${serviceId}, which has ${preview.total} subscription(s).`);
-    } catch (err) {
-      console.log(`Not saved. ${err instanceof PiSubscriptionError ? `${err.code}: ${err.message}` : String(err)}`);
-      if (err instanceof PiSubscriptionError && err.contractErrorName === "NotServiceOwner") {
-        console.log("Use the secret seed of the wallet that registered this service.");
-      }
-      return 1;
-    }
+    if (!(await checkOwnership(merchantSecret, serviceId))) return 1;
 
     writeSetupFile(merchantSecret, serviceId);
     console.log(`Saved to ${shown(SETUP_FILE)} (only you can read it).`);
-    if (fs.lstatSync(EARLIER_SETUP_FILE, { throwIfNoEntry: false })) {
-      console.log(
-        `Note: ${shown(EARLIER_SETUP_FILE)} is from an earlier version of setup and is no longer read. ` +
-          "It holds a merchant secret seed: delete it.",
-      );
-    }
-    for (const file of filesWithPossibleLeftovers()) {
-      console.log(
-        `Note: Check ${file} for standalone PI_MERCHANT_SECRET or PI_SUBSCRIPTION_SERVICE_ID assignments ` +
-          "from an earlier setup. Remove them if present.",
-      );
-    }
-
-    console.log("\nNext:");
-    console.log("  yarn subscriptions:preview   see what would be charged (spends nothing)");
-    console.log("  yarn subscriptions:start     start collecting renewals on a schedule (Ctrl-C to stop)");
-    // Recreate, not just `up -d`: Compose can't see a change inside a mounted folder, so it would keep the old job.
-    console.log("Docker: run `docker-compose up -d --build --force-recreate backend` from the repository root to use");
-    console.log("the same file (the container reads it when it starts).");
-    console.log("If Compose says the project network needs to be recreated, see doc/subscription-processing.md.");
-    console.log("Docker defaults to preview. Set SUBSCRIPTION_PROCESS_MODE=submit in the root .env to collect renewals.");
+    pointOutLeftovers();
+    printNextSteps();
     return 0;
   } finally {
     close();
