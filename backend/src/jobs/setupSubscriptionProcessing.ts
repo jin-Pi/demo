@@ -1,18 +1,22 @@
 // `yarn subscriptions:setup`: asks for the two settings the subscription processing job needs, checks them
-// against the Subscription contract, and saves them to backend/.env.subscriptions. Local runs and the Docker
-// deployment both read that file. Nothing is saved if the check fails. Run it again any time to change them.
+// against the Subscription contract, and saves them to backend/.subscriptions/settings.env. Local runs and the
+// Docker deployment (which mounts that folder into the backend container) both read that file. Nothing is saved if
+// the check fails. Run it again any time to change them.
 //
-// Setup owns that file and rewrites it whole. It never edits backend/.env or the root .env.
+// Setup owns that folder and file, and rewrites the file whole. It never edits backend/.env or the root .env.
 
 import fs from "fs";
 import path from "path";
 import readline from "readline";
 import { SmartContract, PiSubscriptionError } from "pi-backend";
-import { SEED_PATTERN, SERVICE_ID_PATTERN, SETUP_FILE } from "./subscriptionSettings";
+import { SEED_PATTERN, SERVICE_ID_PATTERN, SETUP_DIRECTORY, SETUP_FILE } from "./subscriptionSettings";
 
-const BACKEND = path.dirname(SETUP_FILE);
+const BACKEND = path.dirname(SETUP_DIRECTORY);
 const REPOSITORY_ROOT = path.resolve(BACKEND, "..");
 const SETTING_NAMES = ["PI_MERCHANT_SECRET", "PI_SUBSCRIPTION_SERVICE_ID"];
+// Where an earlier version of setup saved the settings. Nothing reads it any more.
+const EARLIER_SETUP_FILE = path.join(BACKEND, ".env.subscriptions");
+const shown = (file: string) => path.relative(process.cwd(), file);
 
 // Reads answers one line at a time. Works when typing and when the answers are piped in.
 function createPrompter() {
@@ -61,14 +65,34 @@ function createPrompter() {
   return { ask, close: () => rl.close() };
 }
 
-// Replaces backend/.env.subscriptions with exactly these settings. The values have been checked against
-// SEED_PATTERN and SERVICE_ID_PATTERN, so they need no quoting in either dotenv or Docker Compose.
+// Creates backend/.subscriptions (mode 700) if it's missing, and makes an existing one private. Refuses a symlink
+// or anything else that isn't a plain folder, instead of writing through it.
+function prepareSetupDirectory() {
+  const existing = fs.lstatSync(SETUP_DIRECTORY, { throwIfNoEntry: false });
+  if (!existing) {
+    fs.mkdirSync(SETUP_DIRECTORY, { mode: 0o700 });
+  } else if (!existing.isDirectory()) {
+    throw new Error(`${shown(SETUP_DIRECTORY)} isn't a folder, so nothing was saved. Remove it and run setup again.`);
+  }
+  try {
+    // mkdir applies the umask, and Docker creates a missing folder it mounts with mode 755.
+    fs.chmodSync(SETUP_DIRECTORY, 0o700);
+  } catch (err) {
+    throw new Error(
+      `Couldn't make ${shown(SETUP_DIRECTORY)} private (${(err as NodeJS.ErrnoException).code}), so nothing was ` +
+        "saved. If Docker created it, it may belong to root: change its owner to you (sudo chown) or run setup as root.",
+    );
+  }
+}
+
+// Replaces backend/.subscriptions/settings.env with exactly these settings. The values have been checked against
+// SEED_PATTERN and SERVICE_ID_PATTERN, so they need no quoting.
 function writeSetupFile(merchantSecret: string, serviceId: string) {
-  const shown = path.relative(process.cwd(), SETUP_FILE);
+  prepareSetupDirectory();
   // Refuse a symlink (or anything else that isn't a plain file) instead of silently replacing it.
   const existing = fs.lstatSync(SETUP_FILE, { throwIfNoEntry: false });
   if (existing && !existing.isFile()) {
-    throw new Error(`${shown} isn't a regular file, so it wasn't changed. Remove it and run setup again.`);
+    throw new Error(`${shown(SETUP_FILE)} isn't a regular file, so it wasn't changed. Remove it and run setup again.`);
   }
   const text = [
     "# Written by `yarn subscriptions:setup`, which replaces this whole file each time it runs.",
@@ -78,10 +102,9 @@ function writeSetupFile(merchantSecret: string, serviceId: string) {
     "",
   ].join("\n");
 
-  // Write privately next to it, then rename over it, so a reader sees either the old file or the new one. The
-  // temporary name starts with .env.subscriptions, which Git and Docker ignore, in case setup is killed midway.
-  const temporaryDirectory = fs.mkdtempSync(`${SETUP_FILE}.`);
-  const temporaryFile = path.join(temporaryDirectory, "settings");
+  // Write the whole file privately next to it, then rename it over the old one, so a reader sees either the old
+  // file or the new one. The temporary file is in the same ignored folder, in case setup is killed midway.
+  const temporaryFile = path.join(SETUP_DIRECTORY, `.settings.env.${process.pid}.${Date.now()}`);
   try {
     const fd = fs.openSync(temporaryFile, "wx", 0o600);
     try {
@@ -92,7 +115,7 @@ function writeSetupFile(merchantSecret: string, serviceId: string) {
     }
     fs.renameSync(temporaryFile, SETUP_FILE);
   } finally {
-    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    fs.rmSync(temporaryFile, { force: true });
   }
 }
 
@@ -109,7 +132,7 @@ function filesWithPossibleLeftovers(): string[] {
         return false;
       }
     })
-    .map((file) => path.relative(process.cwd(), file));
+    .map(shown);
 }
 
 async function main(): Promise<number> {
@@ -144,7 +167,13 @@ async function main(): Promise<number> {
     }
 
     writeSetupFile(merchantSecret, serviceId);
-    console.log(`Saved to ${path.relative(process.cwd(), SETUP_FILE)} (only you can read it).`);
+    console.log(`Saved to ${shown(SETUP_FILE)} (only you can read it).`);
+    if (fs.lstatSync(EARLIER_SETUP_FILE, { throwIfNoEntry: false })) {
+      console.log(
+        `Note: ${shown(EARLIER_SETUP_FILE)} is from an earlier version of setup and is no longer read. ` +
+          "It holds a merchant secret seed: delete it.",
+      );
+    }
     for (const file of filesWithPossibleLeftovers()) {
       console.log(
         `Note: Check ${file} for standalone PI_MERCHANT_SECRET or PI_SUBSCRIPTION_SERVICE_ID assignments ` +
@@ -155,7 +184,9 @@ async function main(): Promise<number> {
     console.log("\nNext:");
     console.log("  yarn subscriptions:preview   see what would be charged (spends nothing)");
     console.log("  yarn subscriptions:start     start collecting renewals on a schedule (Ctrl-C to stop)");
-    console.log("Docker: run `docker-compose up -d --build backend` from the repository root to use the same file.");
+    // Recreate, not just `up -d`: Compose can't see a change inside a mounted folder, so it would keep the old job.
+    console.log("Docker: run `docker-compose up -d --build --force-recreate backend` from the repository root to use");
+    console.log("the same file (the container reads it when it starts).");
     console.log("Docker defaults to preview. Set SUBSCRIPTION_PROCESS_MODE=submit in the root .env to collect renewals.");
     return 0;
   } finally {

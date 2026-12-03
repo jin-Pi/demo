@@ -3,5 +3,7 @@ build
 /log/*
 !/log/.gitkeep
 .env
-# Written by `yarn subscriptions:setup` (and its temporary files): holds the merchant secret seed.
+# Written by `yarn subscriptions:setup` (with its temporary files): holds the merchant secret seed.
+/.subscriptions/
+# Where earlier versions of setup saved it.
 /.env.subscriptions*

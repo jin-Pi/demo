@@ -12,8 +12,8 @@ const BACKEND = path.resolve(__dirname, "../..");
 const FAKE = path.join(__dirname, "fakePiBackend.js");
 const SECRET = "S" + "A".repeat(55);
 
-// A copy of build/ in a temporary backend folder (setup writes ../../.env.subscriptions relative to the built
-// file). Every sandbox is removed once all the tests have run.
+// A copy of build/ in a temporary backend folder (setup writes ../../.subscriptions/settings.env relative to the
+// built file). Every sandbox is removed once all the tests have run.
 const sandboxes = [];
 after(() => sandboxes.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 function sandbox() {
@@ -369,13 +369,15 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
       prepare,
     });
   const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
-  const setupFile = (dir) => path.join(dir, "backend/.env.subscriptions");
+  const setupDirectory = (dir) => path.join(dir, "backend/.subscriptions");
+  const setupFile = (dir) => path.join(setupDirectory(dir), "settings.env");
+  const mode = (file) => fs.statSync(file).mode & 0o777;
   const expectedFile = (seed, id) =>
     "# Written by `yarn subscriptions:setup`, which replaces this whole file each time it runs.\n" +
     "# Never commit or share it. Put other settings in backend/.env (local runs) or the root .env (Docker).\n" +
     `PI_MERCHANT_SECRET=${seed}\nPI_SUBSCRIPTION_SERVICE_ID=${id}\n`;
 
-  it("checks the values, then writes only backend/.env.subscriptions, mode 600, never the .env files", async () => {
+  it("checks the values, then writes only backend/.subscriptions/settings.env, mode 600 in a 700 folder", async () => {
     // Files setup used to edit in place, including a bare CR that once moved the seed into MONGODB_PASSWORD.
     const rootEnv = "# Settings\nMONGODB_PASSWORD=ordinary\r";
     const backendEnv = "PORT=8000\r\nMESSAGE='a\rb'\n";
@@ -388,36 +390,40 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.equal(r.count("FAKE simulate"), 0);
     assert.equal(r.count("FAKE submit"), 0);
     assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
-    assert.equal(fs.statSync(setupFile(r.dir)).mode & 0o777, 0o600);
+    assert.equal(mode(setupFile(r.dir)), 0o600);
+    assert.equal(mode(setupDirectory(r.dir)), 0o700);
+    assert.deepEqual(fs.readdirSync(setupDirectory(r.dir)), ["settings.env"]);
     assert.equal(read(path.join(r.dir, ".env")), rootEnv);
     assert.equal(read(path.join(r.dir, "backend/.env")), backendEnv);
-    assert.match(r.out, /Saved to backend[/\\]\.env\.subscriptions/);
-    assert.match(r.out, /`docker-compose up -d --build backend` from the repository root/);
+    assert.match(r.out, /Saved to backend[/\\]\.subscriptions[/\\]settings\.env/);
+    assert.match(r.out, /`docker-compose up -d --build --force-recreate backend` from the repository root/);
     assert.doesNotMatch(r.out, /Note:/);
     assert.ok(!r.out.includes(SECRET), "the secret is never printed");
   });
 
-  it("replaces an existing file whole, atomically, and tightens its permissions to 600", async () => {
+  it("replaces an existing file whole, atomically, and tightens the file to 600 and the folder to 700", async () => {
     const old = `PI_MERCHANT_SECRET=S${"B".repeat(55)}\nPI_SUBSCRIPTION_SERVICE_ID=1\nSUBSCRIPTION_PROCESS_MODE=submit\n`;
     const r = await setup([SECRET, "42"], {}, (dir) => {
+      // As Docker leaves a folder it created for the mount.
+      fs.mkdirSync(setupDirectory(dir), { mode: 0o755 });
+      fs.chmodSync(setupDirectory(dir), 0o755);
       fs.writeFileSync(setupFile(dir), old, { mode: 0o644 });
       // A hard link to the old file keeps the old contents: the new file is renamed into place, not written into it.
       fs.linkSync(setupFile(dir), path.join(dir, "original"));
     });
     assert.equal(r.code, 0, r.out);
     assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
-    assert.equal(fs.statSync(setupFile(r.dir)).mode & 0o777, 0o600);
+    assert.equal(mode(setupFile(r.dir)), 0o600);
+    assert.equal(mode(setupDirectory(r.dir)), 0o700);
     assert.equal(read(path.join(r.dir, "original")), old);
     // No temporary files are left behind.
-    assert.deepEqual(
-      fs.readdirSync(path.join(r.dir, "backend")).filter((name) => name.startsWith(".env")),
-      [".env.subscriptions"],
-    );
+    assert.deepEqual(fs.readdirSync(setupDirectory(r.dir)), ["settings.env"]);
   });
 
   it("keeps the existing settings when a short write is followed by a write error", async () => {
     const old = `PI_MERCHANT_SECRET=S${"B".repeat(55)}\nPI_SUBSCRIPTION_SERVICE_ID=7\n`;
     const r = await setup([SECRET, "42"], { NODE_OPTIONS: "--require ./limit-settings-write.js" }, (dir) => {
+      fs.mkdirSync(setupDirectory(dir), { mode: 0o700 });
       fs.writeFileSync(setupFile(dir), old, { mode: 0o600 });
       fs.writeFileSync(path.join(dir, "limit-settings-write.js"), `
         const fs = require("node:fs");
@@ -427,7 +433,7 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
         let partialWrite = false;
         fs.openSync = (file, flags, ...args) => {
           const fd = open(file, flags, ...args);
-          if (flags === "wx" && typeof file === "string" && file.endsWith("/settings")) settingsFd = fd;
+          if (flags === "wx" && typeof file === "string" && file.includes("/.settings.env.")) settingsFd = fd;
           return fd;
         };
         fs.writeSync = (fd, data, ...args) => {
@@ -442,21 +448,53 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.match(r.out, /Simulated settings write failure/);
     assert.doesNotMatch(r.out, /Saved to/);
     assert.equal(read(setupFile(r.dir)), old);
-    assert.deepEqual(fs.readdirSync(path.dirname(setupFile(r.dir))).filter((name) => name.startsWith(".env")), [
-      ".env.subscriptions",
-    ]);
+    assert.deepEqual(fs.readdirSync(setupDirectory(r.dir)), ["settings.env"]);
   });
 
-  it("refuses to replace a symlink and leaves it and its target alone", async () => {
+  it("refuses to replace a symlinked file and leaves it and its target alone", async () => {
     const r = await setup([SECRET, "42"], {}, (dir) => {
+      fs.mkdirSync(setupDirectory(dir), { mode: 0o700 });
       fs.writeFileSync(path.join(dir, "backend/settings"), "PORT=8000\n");
-      fs.symlinkSync("settings", setupFile(dir));
+      fs.symlinkSync("../settings", setupFile(dir));
     });
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /isn't a regular file/);
-    assert.equal(fs.readlinkSync(setupFile(r.dir)), "settings");
+    assert.equal(fs.readlinkSync(setupFile(r.dir)), "../settings");
     assert.equal(read(path.join(r.dir, "backend/settings")), "PORT=8000\n");
+    assert.deepEqual(fs.readdirSync(setupDirectory(r.dir)), ["settings.env"]);
     assert.ok(!r.out.includes(SECRET), "the secret is never printed");
+  });
+
+  it("refuses a symlinked folder and writes nothing through it", async () => {
+    const r = await setup([SECRET, "42"], {}, (dir) => {
+      fs.mkdirSync(path.join(dir, "elsewhere"), { mode: 0o755 });
+      fs.symlinkSync("../elsewhere", setupDirectory(dir));
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /backend[/\\]\.subscriptions isn't a folder, so nothing was saved/);
+    assert.equal(fs.readlinkSync(setupDirectory(r.dir)), "../elsewhere");
+    assert.deepEqual(fs.readdirSync(path.join(r.dir, "elsewhere")), []);
+    assert.equal(mode(path.join(r.dir, "elsewhere")), 0o755);
+    assert.ok(!r.out.includes(SECRET), "the secret is never printed");
+  });
+
+  it("refuses a plain file where the folder should be", async () => {
+    const r = await setup([SECRET, "42"], {}, (dir) => fs.writeFileSync(setupDirectory(dir), "x\n"));
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /isn't a folder/);
+    assert.equal(read(setupDirectory(r.dir)), "x\n");
+  });
+
+  it("points out the file an earlier version of setup wrote, without changing or printing it", async () => {
+    const old = `PI_MERCHANT_SECRET=S${"D".repeat(55)}\nPI_SUBSCRIPTION_SERVICE_ID=5\n`;
+    const r = await setup([SECRET, "42"], {}, (dir) => {
+      fs.writeFileSync(path.join(dir, "backend/.env.subscriptions"), old, { mode: 0o600 });
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Note: backend[/\\]\.env\.subscriptions is from an earlier version of setup .* delete it/);
+    assert.equal(read(path.join(r.dir, "backend/.env.subscriptions")), old);
+    assert.equal(read(setupFile(r.dir)), expectedFile(SECRET, "42"));
+    assert.ok(!r.out.includes(old.slice(19, 75)) && !r.out.includes(SECRET), "no seed is printed");
   });
 
   it("points out settings left in the .env files by earlier versions, without changing or printing them", async () => {
@@ -514,6 +552,7 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
     assert.match(r.out, /FAKE count ok/);
     assert.equal(r.code, 130, r.out);
     assert.equal(read(setupFile(r.dir)), null);
+    assert.equal(fs.existsSync(setupDirectory(r.dir)), false);
   });
 
   for (const [answers, message] of [
@@ -548,11 +587,14 @@ describe("setupSubscriptionProcessing", { concurrency: true }, () => {
 describe("settings files", { concurrency: true }, () => {
   const unset = { PI_MERCHANT_SECRET: undefined, PI_SUBSCRIPTION_SERVICE_ID: undefined };
   const files = (subscriptions, env) => (dir) => {
-    if (subscriptions) fs.writeFileSync(path.join(dir, "backend/.env.subscriptions"), subscriptions);
+    if (subscriptions) {
+      fs.mkdirSync(path.join(dir, "backend/.subscriptions"));
+      fs.writeFileSync(path.join(dir, "backend/.subscriptions/settings.env"), subscriptions);
+    }
     if (env) fs.writeFileSync(path.join(dir, "backend/.env"), env);
   };
 
-  it("reads backend/.env.subscriptions (where setup saves) even when started from another folder", async () => {
+  it("reads backend/.subscriptions/settings.env (where setup saves) even when started from another folder", async () => {
     const r = await job({}, {
       args: ["--simulate"],
       env: unset,
@@ -572,7 +614,7 @@ describe("settings files", { concurrency: true }, () => {
     assert.match(r.out, /Processing service 98/);
   });
 
-  it("prefers the environment, then backend/.env.subscriptions, then backend/.env", async () => {
+  it("prefers the environment, then backend/.subscriptions/settings.env, then backend/.env", async () => {
     const both = files(
       "PI_SUBSCRIPTION_SERVICE_ID=2\n",
       `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=3\n`,
@@ -584,6 +626,20 @@ describe("settings files", { concurrency: true }, () => {
     const fromEnv = await job({}, { args: ["--simulate"], env, prepare: both });
     assert.equal(fromEnv.code, 0, fromEnv.out);
     assert.match(fromEnv.out, /Processing service 1 /);
+  });
+
+  it("no longer reads backend/.env.subscriptions from an earlier version of setup", async () => {
+    const r = await job({}, {
+      args: ["--simulate"],
+      env: unset,
+      prepare: (dir) =>
+        fs.writeFileSync(
+          path.join(dir, "backend/.env.subscriptions"),
+          `PI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=97\n`,
+        ),
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Missing PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID/);
   });
 });
 
@@ -598,52 +654,76 @@ describe("Docker Compose: docker-compose.yml", () => {
     fs.copyFileSync(path.join(BACKEND, "../docker-compose.yml"), path.join(dir, "docker-compose.yml"));
     fs.mkdirSync(path.join(dir, "backend"));
     fs.writeFileSync(path.join(dir, ".env"), "MONGODB_PASSWORD=ordinary\nDATA_DIRECTORY=./data\n");
-    if (subscriptions) fs.writeFileSync(path.join(dir, "backend/.env.subscriptions"), subscriptions, { mode: 0o600 });
+    if (subscriptions) {
+      fs.mkdirSync(path.join(dir, "backend/.subscriptions"), { mode: 0o700 });
+      fs.writeFileSync(path.join(dir, "backend/.subscriptions/settings.env"), subscriptions, { mode: 0o600 });
+    }
     const result = require("node:child_process").spawnSync(
       "docker",
       ["compose", "--project-directory", dir, "config", "--format", "json"],
       { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } },
     );
     assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout).services;
+    assert.ok(!result.stdout.includes(SECRET), "the secret isn't in the rendered configuration");
+    return { dir, services: JSON.parse(result.stdout).services };
   };
 
-  it("passes backend/.env.subscriptions to the backend only, and keeps simulate as the default", { skip }, () => {
-    const services = render(`# comment\nPI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`);
+  const settingsMount = (dir, services) => {
+    const mounts = services.backend.volumes.filter((volume) => volume.target === "/usr/src/app/.subscriptions");
+    assert.equal(mounts.length, 1);
+    assert.equal(mounts[0].type, "bind");
+    assert.equal(mounts[0].source, path.join(dir, "backend/.subscriptions"));
+    assert.equal(mounts[0].read_only, true);
+  };
+
+  it("mounts backend/.subscriptions read-only into the backend only, and keeps simulate as the default", { skip }, () => {
+    const { dir, services } = render(`# comment\nPI_MERCHANT_SECRET=${SECRET}\nPI_SUBSCRIPTION_SERVICE_ID=42\n`);
+    settingsMount(dir, services);
     const env = services.backend.environment;
-    assert.equal(env.PI_MERCHANT_SECRET, SECRET);
-    assert.equal(env.PI_SUBSCRIPTION_SERVICE_ID, "42");
+    assert.equal(env.PI_MERCHANT_SECRET, undefined);
+    assert.equal(env.PI_SUBSCRIPTION_SERVICE_ID, undefined);
     assert.equal(env.SUBSCRIPTION_PROCESS_MODE, "simulate");
     assert.equal(env.MONGODB_PASSWORD, "ordinary");
-    assert.equal(services.mongo.environment.MONGO_INITDB_ROOT_PASSWORD, "ordinary");
+    assert.equal(services.backend.env_file, undefined);
     for (const name of ["frontend", "mongo", "reverse-proxy"]) {
-      assert.equal(services[name].environment?.PI_MERCHANT_SECRET, undefined, name);
+      assert.ok(!JSON.stringify(services[name]).includes(".subscriptions"), name);
     }
   });
 
-  it("starts without backend/.env.subscriptions, with the job's settings unset", { skip }, () => {
-    const env = render().backend.environment;
-    assert.equal(env.PI_MERCHANT_SECRET, undefined);
-    assert.equal(env.PI_SUBSCRIPTION_SERVICE_ID, undefined);
-    assert.equal(env.MONGODB_PASSWORD, "ordinary");
+  it("renders the same without backend/.subscriptions", { skip }, () => {
+    const { dir, services } = render();
+    settingsMount(dir, services);
+    assert.equal(services.backend.environment.MONGODB_PASSWORD, "ordinary");
   });
 });
 
 describe("Docker: docker/processes.config.js", () => {
-  const apps = (env) => {
-    const config = path.join(BACKEND, "docker/processes.config.js");
-    const script = `console.log(JSON.stringify(require(${JSON.stringify(config)}).apps))`;
+  // Loads the config the way the container does: from a folder that has node_modules and, when settings is given,
+  // .subscriptions/settings.env next to it (docker-compose.yml mounts backend/.subscriptions there).
+  const load = (env, settings) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subscription-pm2-"));
+    sandboxes.push(dir);
+    fs.copyFileSync(path.join(BACKEND, "docker/processes.config.js"), path.join(dir, "processes.config.js"));
+    fs.symlinkSync(path.join(BACKEND, "node_modules"), path.join(dir, "node_modules"));
+    if (settings !== undefined) {
+      fs.mkdirSync(path.join(dir, ".subscriptions"));
+      fs.writeFileSync(path.join(dir, ".subscriptions/settings.env"), settings);
+    }
+    const script = `console.log(JSON.stringify(require("./processes.config.js").apps))`;
     const result = require("node:child_process").spawnSync(process.execPath, ["-e", script], {
+      cwd: dir,
       env: { PATH: process.env.PATH, ...env },
       encoding: "utf8",
     });
-    return JSON.parse(result.stdout);
+    assert.equal(result.status, 0, result.stderr);
+    return { apps: JSON.parse(result.stdout), stderr: result.stderr };
   };
+  const apps = (env, settings) => load(env, settings).apps;
+  const jobOf = (list) => list.find((app) => app.name === "process-subscriptions");
+  const fileWith = (seed, id) => `# Written by setup\nPI_MERCHANT_SECRET=${seed}\nPI_SUBSCRIPTION_SERVICE_ID=${id}\n`;
 
   it("runs the job's own loop (--start) when both settings are set, so runs never overlap", () => {
-    const job = apps({ PI_SUBSCRIPTION_SERVICE_ID: "7", PI_MERCHANT_SECRET: SECRET }).find(
-      (app) => app.name === "process-subscriptions",
-    );
+    const job = jobOf(apps({ PI_SUBSCRIPTION_SERVICE_ID: "7", PI_MERCHANT_SECRET: SECRET }));
     assert.equal(job.args, "--start");
     assert.equal(job.cron_restart, undefined);
     // Long enough for a batch being sent to finish when the container stops (about 221 s at most, see the config),
@@ -654,27 +734,62 @@ describe("Docker: docker/processes.config.js", () => {
     assert.ok(grace * 1000 > job.kill_timeout, `stop_grace_period ${grace}s`);
   });
 
+  it("schedules the job from the mounted settings file and passes them to the job only", () => {
+    const list = apps({}, fileWith(SECRET, "42"));
+    const job = jobOf(list);
+    assert.equal(job.env.PI_MERCHANT_SECRET, SECRET);
+    assert.equal(job.env.PI_SUBSCRIPTION_SERVICE_ID, "42");
+    assert.equal(job.env.SUBSCRIPTION_PROCESS_MODE, "simulate");
+    const api = list.find((app) => app.name === "demoapp-backend");
+    assert.ok(!JSON.stringify(api).includes(SECRET), "the API workers' app gets no secret");
+  });
+
+  it("prefers the environment over the mounted file, even a blank value, as the job does", () => {
+    const fromEnv = jobOf(apps({ PI_SUBSCRIPTION_SERVICE_ID: "7" }, fileWith(SECRET, "42")));
+    assert.equal(fromEnv.env.PI_SUBSCRIPTION_SERVICE_ID, "7");
+    assert.equal(fromEnv.env.PI_MERCHANT_SECRET, SECRET);
+    assert.equal(jobOf(apps({ PI_MERCHANT_SECRET: "" }, fileWith(SECRET, "42"))), undefined);
+  });
+
   it("requires an explicit submit mode to enable Docker submissions", () => {
     for (const [configured, expected] of [[undefined, "simulate"], [" ", "simulate"], [" submit ", "submit"]]) {
-      const job = apps({
-        PI_SUBSCRIPTION_SERVICE_ID: "7",
-        PI_MERCHANT_SECRET: SECRET,
-        SUBSCRIPTION_PROCESS_MODE: configured,
-      }).find((app) => app.name === "process-subscriptions");
+      const job = jobOf(
+        apps({ PI_SUBSCRIPTION_SERVICE_ID: "7", PI_MERCHANT_SECRET: SECRET, SUBSCRIPTION_PROCESS_MODE: configured }),
+      );
       assert.equal(job.env.SUBSCRIPTION_PROCESS_MODE, expected);
     }
   });
 
-  for (const env of [
-    {},
-    { PI_SUBSCRIPTION_SERVICE_ID: "7" },
-    { PI_SUBSCRIPTION_SERVICE_ID: " ", PI_MERCHANT_SECRET: SECRET },
+  for (const [env, settings, what] of [
+    [{}, undefined, "no environment and no file"],
+    [{}, "", "an empty file"],
+    [{ PI_SUBSCRIPTION_SERVICE_ID: "7" }, undefined, "only the service id in the environment"],
+    [{ PI_SUBSCRIPTION_SERVICE_ID: " ", PI_MERCHANT_SECRET: SECRET }, undefined, "a blank service id"],
+    [{}, fileWith(SECRET, " "), "a blank service id in the file"],
+    [{}, fileWith("", "42"), "a blank secret in the file"],
   ]) {
-    it(`leaves the job out without both settings: ${JSON.stringify(env)}`, () => {
+    it(`leaves the job out without both settings: ${what}`, () => {
       assert.deepEqual(
-        apps(env).map((app) => app.name),
+        apps(env, settings).map((app) => app.name),
         ["demoapp-backend"],
       );
     });
   }
+
+  it("starts the app without the job when the file can't be read, and prints no value", () => {
+    // A folder where the file should be stands in for any read error (permissions are ignored when run as root).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subscription-pm2-"));
+    sandboxes.push(dir);
+    fs.copyFileSync(path.join(BACKEND, "docker/processes.config.js"), path.join(dir, "processes.config.js"));
+    fs.symlinkSync(path.join(BACKEND, "node_modules"), path.join(dir, "node_modules"));
+    fs.mkdirSync(path.join(dir, ".subscriptions/settings.env"), { recursive: true });
+    const result = require("node:child_process").spawnSync(
+      process.execPath,
+      ["-e", `console.log(JSON.stringify(require("./processes.config.js").apps.map((app) => app.name)))`],
+      { cwd: dir, env: { PATH: process.env.PATH }, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), ["demoapp-backend"]);
+    assert.match(result.stderr, /Subscription job not scheduled: couldn't read .* \(EISDIR\)/);
+  });
 });

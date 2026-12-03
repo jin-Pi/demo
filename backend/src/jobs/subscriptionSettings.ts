@@ -1,7 +1,7 @@
 // Every setting of the subscription processing job, in one place.
 //
 // Only two are required: PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID (`yarn subscriptions:setup`
-// asks for them and saves them to backend/.env.subscriptions). Everything else has a default that works as is.
+// asks for them and saves them to backend/.subscriptions/settings.env). Everything else has a default that works as is.
 //
 //   Setting                               Default        What it does
 //   PI_MERCHANT_SECRET                    (required)     secret seed (S...) of the wallet that owns the service
@@ -16,13 +16,16 @@ import path from "path";
 
 const BACKEND = path.resolve(__dirname, "../..");
 
-// The file `yarn subscriptions:setup` owns: it holds only PI_MERCHANT_SECRET and PI_SUBSCRIPTION_SERVICE_ID, and
-// setup replaces it whole each time. docker-compose.yml passes it to the backend container too.
-export const SETUP_FILE = path.join(BACKEND, ".env.subscriptions");
+// The folder and file `yarn subscriptions:setup` owns. The file holds only PI_MERCHANT_SECRET and
+// PI_SUBSCRIPTION_SERVICE_ID, and setup replaces it whole each time. docker-compose.yml mounts the folder read-only
+// at /usr/src/app/.subscriptions in the backend container, which is the same place relative to the built code
+// (/usr/src/app/build/jobs), so local runs and the container find the file the same way.
+export const SETUP_DIRECTORY = path.join(BACKEND, ".subscriptions");
+export const SETUP_FILE = path.join(SETUP_DIRECTORY, "settings.env");
 
 // Where each setting comes from, first match wins: variables already in the environment (for example from
-// Docker or your shell), then backend/.env.subscriptions, then backend/.env. Both files are found from the
-// built code's location, wherever the job is started from, and either can be missing.
+// your shell, or PM2 in the Docker deployment), then backend/.subscriptions/settings.env, then backend/.env. Both
+// files are found from the built code's location, wherever the job is started from, and either can be missing.
 dotenv.config({ path: [SETUP_FILE, path.join(BACKEND, ".env")] });
 
 // What setup and the job accept. setup checks them before writing, so the file only ever holds these characters.
