@@ -73,11 +73,7 @@ describe("processSubscriptions: what happens when a batch fails", { concurrency:
     assert.match(r.out, /charged 2, failed 0, skipped 38 of 40 subscription\(s\); 0 batch\(es\) failed/);
   });
 
-  for (const failure of [
-    "transaction_failed",
-    "transaction_rejected",
-    "rpc_error",
-  ]) {
+  for (const failure of ["transaction_rejected", "rpc_error"]) {
     it(`retries a batch once after ${failure}, which can't have charged anyone`, async () => {
       const r = await job({ 0: [failure, "ok"] });
       assert.equal(r.code, 0, r.out);
@@ -194,6 +190,102 @@ describe("processSubscriptions: what happens when a batch fails", { concurrency:
     assert.equal(r.count("FAKE simulate 0"), 2);
     assert.equal(r.count("retrying in 5s"), 1);
     assert.equal(r.count("FAKE submit 0 ok"), 1);
+  });
+});
+
+describe("processSubscriptions: splitting a batch that failed on chain", { concurrency: true }, () => {
+  // 20 subscriptions, all due, in one batch of 20. The one at offset 7 fails any transaction that includes it, as a
+  // subscriber whose balance Pi's RPC and the network judge differently does.
+  const oneBad = { FAKE_TOTAL: "20", FAKE_EVERY_DUE: "1", FAKE_BAD: "[7]" };
+
+  for (const retried of ["0", "1"]) {
+    it(`charges the other 19 in the same run and reports the one that fails${retried === "1" ? " (after pi-backend's own retry)" : ""}`, async () => {
+      const r = await job({}, { env: { ...oneBad, FAKE_BAD_RETRIED: retried } });
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /charged 19, failed 0, skipped 0 of 20 subscription\(s\); 1 batch\(es\) failed, including 1 subscription\(s\) that failed on chain on their own \(offset 7\)/);
+      assert.match(r.out, /Subscription at offset 7 failed on chain on its own \(txid tx7-\d+, txFailed: invokeHostFunctionTrapped\)/);
+      assert.match(r.out, /\[0, 20\) failed on chain: .*running \[0, 10\) and \[10, 20\) separately/);
+      assert.equal(r.count("retrying in"), 0);
+      // [0,20) -> [0,10) [10,20) -> [0,5) [5,10) -> [5,8) [8,10) -> [5,7) [7,8): 9 transactions, within the bound
+      // of 1 + 2 * ceil(log2(20)) = 11.
+      assert.equal(r.count("FAKE submit"), 9);
+      assert.ok(r.count("FAKE submit") <= 1 + 2 * Math.ceil(Math.log2(20)));
+      assert.equal(r.count("invokeHostFunctionTrapped (limit"), 5, "only the parts containing offset 7 fail");
+    });
+  }
+
+  it("keeps the transaction count within 1 + 2 * ceil(log2(n)) wherever the bad subscription is", async () => {
+    for (const at of [0, 1, 10, 13, 19]) {
+      const r = await job({}, { env: { ...oneBad, FAKE_BAD: `[${at}]` } });
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, new RegExp(`charged 19, .*\\(offset ${at}\\)`));
+      assert.ok(r.count("FAKE submit") <= 11, `bad at ${at}: ${r.count("FAKE submit")} transactions`);
+    }
+  });
+
+  it("splits only the subscriptions that exist in a short last batch", async () => {
+    const r = await job({}, { env: { FAKE_TOTAL: "3", FAKE_EVERY_DUE: "1", FAKE_BAD: "[2]" } });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /\[0, 20\) failed on chain: .*running \[0, 2\) and \[2, 3\) separately/);
+    assert.equal(r.count("FAKE submit"), 3);
+    assert.match(r.out, /charged 2, failed 0, skipped 0 of 3/);
+  });
+
+  it("charges every part of a batch whose first split succeeds, and still reports the batch", async () => {
+    const r = await job({ 0: ["transaction_failed", "ok"] });
+    assert.equal(r.count("FAKE submit 0 transaction_failed (limit 20)"), 1);
+    assert.equal(r.count("FAKE submit 0 ok (limit 10)"), 1);
+    assert.equal(r.count("FAKE submit 10 ok (limit 10)"), 1);
+    assert.equal(r.count("FAKE submit 20 ok (limit 20)"), 1);
+    assert.equal(r.count("on chain on its own"), 0);
+    assert.match(r.out, /charged 3, failed 0, skipped 37 of 40 subscription\(s\); 1 batch\(es\) failed\./);
+    assert.equal(r.code, 1, r.out);
+  });
+
+  it("doesn't send a half with nothing due", async () => {
+    const r = await job({ 0: ["transaction_failed", "ok"] }, { env: { FAKE_NOTHING_DUE: "[10]" } });
+    assert.equal(r.count("FAKE simulate 10"), 1);
+    assert.equal(r.count("FAKE submit 10"), 0);
+    assert.match(r.out, /\[10, 20\) nothing due/);
+  });
+
+  for (const failure of ["transaction_not_confirmed:TIMEOUT", "unexpected_response"]) {
+    it(`stops the run when a part may have landed (${failure}) during a split`, async () => {
+      const r = await job({ 0: ["transaction_failed", failure] });
+      assert.equal(r.code, 1);
+      assert.equal(r.count("FAKE submit"), 2);
+      assert.match(r.out, /\[0, 10\) FAILED: .* \| txid tx0-2/);
+      assert.match(r.out, /Stopping this run/);
+      assert.equal(r.count("FAKE simulate 10"), 0);
+    });
+  }
+
+  it("retries a part refused by the RPC server once, as for a whole batch", async () => {
+    const r = await job({ 0: ["transaction_failed", "transaction_rejected", "ok"] });
+    assert.equal(r.count("FAKE submit 0"), 3);
+    assert.match(r.out, /\[0, 10\) retrying in 5s/);
+    assert.equal(r.count("FAKE submit 10 ok"), 1);
+  });
+
+  it("when stopped during a split, waits for the part in flight, logs its txid, then stops", async () => {
+    const r = await job({ 0: ["transaction_failed", "ok"] }, {
+      env: { FAKE_DELAY_MS: "1000" },
+      stopWhen: "FAKE submit 0 ok (limit 10)",
+    });
+    assert.equal(r.code, 143, r.out);
+    assert.match(r.out, /SIGTERM: waiting for batch \[0, 10\) to finish/);
+    assert.match(r.out, /\[0, 10\) charged 1, .*txid tx0-2/);
+    assert.match(r.out, /Stopped by SIGTERM after that batch\./);
+    assert.equal(r.count("FAKE simulate 10"), 0);
+    assert.equal(r.count("FAKE submit 10"), 0);
+  });
+
+  it("when stopped while the failing batch is in flight, stops before splitting", async () => {
+    const r = await job({ 0: ["transaction_failed"] }, { env: { FAKE_DELAY_MS: "1000" }, stopWhen: "FAKE submit 0" });
+    assert.equal(r.code, 143, r.out);
+    assert.match(r.out, /\[0, 20\) FAILED: transaction_failed/);
+    assert.doesNotMatch(r.out, /separately/);
+    assert.equal(r.count("FAKE submit"), 1);
   });
 });
 

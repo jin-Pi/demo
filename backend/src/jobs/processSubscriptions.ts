@@ -70,20 +70,24 @@ async function exitIfStopRequested() {
   await exitAfterLogging(stopRequested.code);
 }
 
-// A batch that failed before acceptance or with a confirmed on-chain failure is tried this many times in total.
+// A batch that was refused or whose RPC request failed is tried this many times in total.
 const BATCH_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 5000;
 
 // What to do when a batch fails, by whether its transaction could have landed:
 // - "stop": the transaction may have landed. The SDK's NOT_FOUND detail can also come from a failed send RPC
 //   request, and a lagging lookup can miss a transaction. Send nothing more this run.
-// - "retry": the transaction was included and failed, was refused by the RPC server, or an RPC request failed
-//   before anything was sent. Try once more.
-// - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch. Also when
-//   pi-backend already retried (firstAttempt is set; it retries some on-chain failures once itself): that call
-//   may have paid two fees, and retrying here could pay two more. When several
-//   renewals fall due seconds apart, its retry can hit the next one; the next run collects the batch.
-function onFailure(err: unknown): "stop" | "retry" | "skip" {
+// - "split": the transaction was included and failed on chain, with or without pi-backend's own retry
+//   (firstAttempt). One subscription can make the whole call fail: Pi's RPC can simulate a charge as refused that
+//   the network then allows (or a subscriber tops up in between), and the transaction wasn't prepared for that
+//   write. Retrying the same range fails the same way, so the job runs each half instead, down to single
+//   subscriptions (see runBatch).
+// - "retry": the RPC server refused the transaction, or an RPC request failed before anything was sent. Neither
+//   depends on which subscriptions are in the batch, so splitting wouldn't help: try once more.
+// - "skip": anything else, such as the contract refusing the call in simulation: go on to the next batch. Also a
+//   refusal or RPC error that pi-backend already retried (firstAttempt is set): retrying here could pay two more
+//   fees. The next run collects the batch.
+function onFailure(err: unknown): "stop" | "split" | "retry" | "skip" {
   if (!(err instanceof PiSubscriptionError)) return "skip";
   switch (err.code) {
     case "transaction_not_confirmed":
@@ -91,6 +95,7 @@ function onFailure(err: unknown): "stop" | "retry" | "skip" {
     case "unexpected_response":
       return err.txid ? "stop" : "skip";
     case "transaction_failed":
+      return "split";
     case "transaction_rejected":
     case "rpc_error":
       return err.firstAttempt ? "skip" : "retry";
@@ -99,6 +104,10 @@ function onFailure(err: unknown): "stop" | "retry" | "skip" {
   }
 }
 
+// What the run has done so far: the counts of every batch (or part of one) that ran, the service's latest
+// subscription count, and the offsets of single subscriptions that failed on chain on their own.
+type RunState = Totals & { total: number; failedAlone: number[] };
+
 async function run(settings: Settings): Promise<boolean> {
   const { serviceId, batchSize, mode } = settings;
   const started = Date.now();
@@ -106,46 +115,60 @@ async function run(settings: Settings): Promise<boolean> {
 
   // How many subscriptions there are to page through, from a free simulation that covers none of them (limit 0),
   // so no single batch's problem can keep the run from reaching the others.
-  let total = await countSubscriptions(settings);
+  const total = await countSubscriptions(settings);
   if (total === 0) {
     log("The service has no subscriptions. Nothing to do.");
     return true;
   }
 
-  const totals: Totals = { charged: 0, failed: 0, skipped: 0 };
+  const state: RunState = { charged: 0, failed: 0, skipped: 0, total, failedAlone: [] };
   let failedBatches = 0;
 
   // Each batch reports the service's current total, so a subscription added during the run is still reached.
   // (One removed during the run can shift a subscription past the offset already done; the next run gets it.)
-  for (let offset = 0; offset < total; offset += batchSize) {
-    const outcome = await runBatch(settings, offset);
-    if (outcome === "stop" || outcome === "failed") {
-      failedBatches += 1;
-      if (outcome === "stop") break;
-    } else {
-      add(totals, outcome);
-      total = outcome.total;
-    }
+  for (let offset = 0; offset < state.total; offset += batchSize) {
+    const outcome = await runBatch(settings, state, offset, batchSize);
+    if (outcome === "ok") continue;
+    failedBatches += 1;
+    if (outcome === "stop") break;
   }
 
   const verb = mode === "simulate" ? "would charge" : "charged";
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const alone = state.failedAlone.length
+    ? `, including ${state.failedAlone.length} subscription(s) that failed on chain on their own ` +
+      `(offset ${state.failedAlone.join(", ")})`
+    : "";
   log(
-    `Done in ${seconds}s: ${verb} ${totals.charged}, failed ${totals.failed}, skipped ${totals.skipped} ` +
-      `of ${total} subscription(s); ${failedBatches} batch(es) failed.`,
+    `Done in ${seconds}s: ${verb} ${state.charged}, failed ${state.failed}, skipped ${state.skipped} ` +
+      `of ${state.total} subscription(s); ${failedBatches} batch(es) failed${alone}.`,
   );
   return failedBatches === 0;
 }
 
-// Runs the batch starting at offset, trying it once more when that's safe (see onFailure). Returns what it did,
-// or "failed", or "stop" when the run must end here.
-async function runBatch(settings: Settings, offset: number): Promise<BatchResult | "failed" | "stop"> {
-  const range = `[${offset}, ${offset + settings.batchSize})`;
+// Runs the subscriptions [offset, offset + limit) and adds what they did to state. Tries them once more when
+// that's safe, and splits them in two when their transaction failed on chain (see onFailure). Returns "failed"
+// if any part of the range failed, or "stop" when the run must end here.
+//
+// Splitting goes down to single subscriptions: one that still fails on its own is logged and left for the next
+// run. Each part is simulated first, as usual, and sent only if something in it is due. One subscription that
+// keeps failing in a batch of n costs at most 2 * ceil(log2(n)) transactions more than the batch itself (at most
+// 11 in all for the default batch size of 20); pi-backend's own retry can add one fee per failed transaction. If
+// every subscription in the batch fails, it is at most 2n - 1 transactions.
+async function runBatch(
+  settings: Settings,
+  state: RunState,
+  offset: number,
+  limit: number,
+): Promise<"ok" | "failed" | "stop"> {
+  const range = `[${offset}, ${offset + limit})`;
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const result = await processBatch(settings, offset, range);
+      const result = await processBatch(settings, offset, limit, range);
       await exitIfStopRequested();
-      return result;
+      add(state, result);
+      state.total = result.total;
+      return "ok";
     } catch (err) {
       if (shutdown) return shutdown;
       log(`${range} FAILED: ${describeError(err)}`);
@@ -158,6 +181,7 @@ async function runBatch(settings: Settings, offset: number): Promise<BatchResult
         );
         return "stop";
       }
+      if (next === "split") return splitBatch(settings, state, offset, limit, range, err);
       if (next === "skip" || attempt === BATCH_ATTEMPTS) {
         if (next === "skip" && err instanceof PiSubscriptionError && err.firstAttempt) {
           log(`${range} not retried here: pi-backend already retried it. The next run collects it.`);
@@ -168,6 +192,42 @@ async function runBatch(settings: Settings, offset: number): Promise<BatchResult
       await sleep(RETRY_DELAY_MS);
     }
   }
+}
+
+// After a range's transaction failed on chain: runs each half, or gives up on a single subscription.
+async function splitBatch(
+  settings: Settings,
+  state: RunState,
+  offset: number,
+  limit: number,
+  range: string,
+  err: unknown,
+): Promise<"failed" | "stop"> {
+  // Only the subscriptions that exist (as of the latest count) are split, so a short last batch splits less.
+  const size = Math.min(limit, state.total - offset);
+  if (size <= 0) {
+    log(`${range} has no subscriptions left (the service now has ${state.total}): nothing to split.`);
+    return "failed";
+  }
+  if (size === 1) {
+    const txid = err instanceof PiSubscriptionError && err.txid ? `txid ${err.txid}` : "no txid";
+    const detail = err instanceof PiSubscriptionError && err.detail ? `, ${err.detail}` : "";
+    log(
+      `Subscription at offset ${offset} failed on chain on its own (${txid}${detail}): left for the next run, ` +
+        "moving on.",
+    );
+    state.failedAlone.push(offset);
+    return "failed";
+  }
+  const half = Math.ceil(size / 2);
+  log(
+    `${range} failed on chain: one subscription can fail the whole call, so running ` +
+      `[${offset}, ${offset + half}) and [${offset + half}, ${offset + size}) separately (each a new transaction).`,
+  );
+  const first = await runBatch(settings, state, offset, half);
+  if (first === "stop") return "stop";
+  const second = await runBatch(settings, state, offset + half, size - half);
+  return second === "stop" ? "stop" : "failed";
 }
 
 function simulate({ merchantSecret, serviceId }: Settings, offset: number, limit: number): Promise<BatchResult> {
@@ -190,9 +250,9 @@ async function countSubscriptions(settings: Settings): Promise<number> {
 // Runs one batch and logs what it did. In submit mode, the job calls the SDK to send only if its preview would
 // charge someone or turn someone's auto-renew off. State can change after that preview, so a transaction that
 // lands can pay a fee even if it changes no subscriptions.
-async function processBatch(settings: Settings, offset: number, range: string): Promise<BatchResult> {
-  const { merchantSecret, serviceId, batchSize, mode } = settings;
-  const simulated = await simulate(settings, offset, batchSize);
+async function processBatch(settings: Settings, offset: number, limit: number, range: string): Promise<BatchResult> {
+  const { merchantSecret, serviceId, mode } = settings;
+  const simulated = await simulate(settings, offset, limit);
   if (shutdown) return shutdown;
   if (mode === "simulate") return logBatch(range, mode, simulated);
   if (simulated.charged === 0 && simulated.failed === 0) {
@@ -201,7 +261,7 @@ async function processBatch(settings: Settings, offset: number, range: string): 
   }
   inFlight = range;
   try {
-    const submitted = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, batchSize);
+    const submitted = await SmartContract.Subscription.process(merchantSecret, serviceId, offset, limit);
     const { txid, ledger, result } = submitted;
     // When pi-backend retried, the first transaction was included and failed: its fee was paid too, so log it.
     // (Read loosely: not every pi-backend 1.0.0 build declares firstAttempt on the result's type.)

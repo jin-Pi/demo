@@ -2,11 +2,16 @@
 //
 // FAKE_STEPS (JSON) scripts what each submit does, per batch offset: "ok", or an error code with an optional
 // detail after a colon (e.g. "transaction_not_confirmed:NOT_FOUND"). A "retried/" prefix sets firstAttempt, as
-// pi-backend does after its own retry, on the error or, with "retried/ok", on the result. A missing step fails the
-// test run.
+// pi-backend does after its own retry, on the error or, with "retried/ok", on the result. An offset with no steps
+// always succeeds; an offset with steps fails the test run once they run out. The job sends every part of a split
+// batch at the offset it starts at, so a batch's first half takes that offset's next step.
 // FAKE_PREVIEW_STEPS scripts the simulate calls the same way, in call order (default: always "ok"), and
 // FAKE_COUNT_STEPS the simulate calls with limit 0, which the job uses to count the subscriptions.
-// Every batch has one subscription due, except the offsets in FAKE_NOTHING_DUE (JSON array).
+// Every batch has one subscription due, except the offsets in FAKE_NOTHING_DUE (JSON array). With FAKE_EVERY_DUE=1,
+// every subscription is due instead (a batch charges as many as it holds).
+// FAKE_BAD (JSON array of subscription offsets) are subscriptions whose charge the simulation counts as failed but
+// that make any transaction including them fail on chain (transaction_failed, invokeHostFunctionTrapped), as
+// pi-backend reports it after its own retry (firstAttempt set) when FAKE_BAD_RETRIED=1.
 // Offsets in FAKE_FAILED_CHARGE have one failed charge and no successful charges.
 // FAKE_TOTAL is the service's subscription count; FAKE_TOTAL_LATER, if set, is what every call after the first
 // reports (a subscription added or removed during the run).
@@ -29,6 +34,9 @@ const failedCharge = JSON.parse(process.env.FAKE_FAILED_CHARGE ?? "[]");
 const steps = JSON.parse(process.env.FAKE_STEPS ?? "{}");
 const previewSteps = JSON.parse(process.env.FAKE_PREVIEW_STEPS ?? "[]");
 const countSteps = JSON.parse(process.env.FAKE_COUNT_STEPS ?? "[]");
+const everyDue = process.env.FAKE_EVERY_DUE === "1";
+const bad = JSON.parse(process.env.FAKE_BAD ?? "[]");
+const BAD_STEP = `${process.env.FAKE_BAD_RETRIED === "1" ? "retried/" : ""}transaction_failed:txFailed: invokeHostFunctionTrapped`;
 const DELAY_MS = Number(process.env.FAKE_DELAY_MS ?? 0);
 const RETRIED = "retried/";
 const delay = () => new Promise((resolve) => setTimeout(resolve, DELAY_MS));
@@ -43,9 +51,16 @@ function total() {
   return value;
 }
 
-// What a batch holds: one due subscription unless the offset is in FAKE_NOTHING_DUE.
+const badIn = (offset, limit, count) => bad.filter((i) => i >= offset && i < Math.min(offset + limit, count)).length;
+
+// What a batch holds: one due subscription unless the offset is in FAKE_NOTHING_DUE (see above for the rest).
 function batch(offset, limit, count) {
   const size = Math.max(0, Math.min(limit, count - offset));
+  if (everyDue || bad.length > 0) {
+    const failed = badIn(offset, limit, count);
+    const charged = everyDue ? size - failed : 0;
+    return { charged, failed, skipped: size - charged - failed, total: count };
+  }
   const failed = failedCharge.includes(offset) ? Math.min(1, size) : 0;
   const charged = failed || nothingDue.includes(offset) ? 0 : Math.min(1, size);
   return { charged, failed, skipped: size - charged - failed, total: count };
@@ -89,8 +104,9 @@ const fake = {
           return batch(offset, limit, total());
         }
         const attempt = (calls[offset] = (calls[offset] ?? 0) + 1);
-        const step = (steps[offset] ?? ["ok"])[attempt - 1];
-        console.log(`FAKE submit ${offset} ${step}`);
+        let step = steps[offset] ? steps[offset][attempt - 1] : "ok";
+        if (step === "ok" && badIn(offset, limit, TOTAL_LATER) > 0) step = BAD_STEP;
+        console.log(`FAKE submit ${offset} ${step} (limit ${limit})`);
         await delay();
         if (step === undefined) throw new Error(`no step scripted for offset ${offset}, attempt ${attempt}`);
         const result = { txid: `tx${offset}-${attempt}`, ledger: 1, result: batch(offset, limit, total()) };
