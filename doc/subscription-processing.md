@@ -69,9 +69,9 @@ submits it only if the preview shows a renewal or an auto-renew change. If the s
 the preview, a transaction can still land and cost a fee without processing a renewal. An included transaction
 costs about 0.01–0.02 Pi on Pi Testnet. A batch the job retries whole (refused by the RPC server, or after an RPC
 error) is sent at most 3 times in one run: `pi-backend` retries some failures once itself, and the job retries once
-more only when `pi-backend` didn't (1 + 2). A batch that fails on chain is split instead (see [Run it once](#run-it-once)): one
-subscription that keeps failing in a batch of 20 costs up to 11 transactions, and `pi-backend`'s own retry can add
-a fee to each one that fails (up to 6 of them).
+more only when `pi-backend` didn't (1 + 2). A batch that fails on chain is split instead (see [Run it once](#run-it-once)).
+With a stable subscription count, one subscription that keeps failing in a batch of 20 costs up to 11 transactions,
+and `pi-backend`'s own retry can add a fee to each one that fails (up to 6 of them).
 No subscriber is charged by a failed transaction.
 
 ## Run it once
@@ -132,9 +132,10 @@ When a batch fails, what the job does depends on whether the transaction could h
   [...] Done in 41.2s: charged 19, failed 0, skipped 0 of 20 subscription(s); 1 batch(es) failed, including 1 subscription(s) that failed on chain on their own (offset 7).
   ```
 
-  Each part is a new transaction with its own fee. One subscription that keeps failing in a batch of `n` costs at
-  most `2 × ceil(log2 n)` transactions more than the batch itself: at most 11 in all for the default batch size of
-  20. If every subscription in a batch fails, it is at most `2n − 1`.
+  Each part that is sent is a new transaction with its own fee. With a stable count, one subscription that keeps
+  failing in a batch of `n` costs at most `2 × ceil(log2 n)` transactions more than the batch itself (at most 11
+  in all for the default batch size of 20). If every subscription in that batch fails, it is at most `2n − 1`.
+  Subscriptions added to the range during the split are processed separately and can cost additional fees.
 - **It was refused** (`transaction_rejected`: the RPC server didn't accept it, so it never ran). That doesn't depend
   on which subscriptions are in the batch, so splitting wouldn't help: the job waits 5 seconds, simulates the batch
   again, and tries it once more if there is still work to do. When `pi-backend` already retried it (`firstAttempt`),

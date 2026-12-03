@@ -151,11 +151,11 @@ async function run(settings: Settings): Promise<boolean> {
 // if any part of the range failed, or "stop" when the run must end here.
 //
 // Splitting goes down to single subscriptions: one that still fails on its own is logged and left for the next
-// run. Each part is simulated first, as usual, and sent only if something in it is due. One subscription that
-// keeps failing in a batch of n costs at most 2 * ceil(log2(n)) transactions more than the batch itself (at most
-// 11 in all for the default batch size of 20); pi-backend's own retry can add one fee per failed transaction. If
-// every subscription in the batch fails, it is at most 2n - 1 transactions. (Subscriptions added to the range during
-// the split are run in parts of their own; see splitBatch.)
+// run. Each part is simulated first, as usual, and sent only if something in it is due. With a stable count, one
+// subscription that keeps failing in a batch of n costs at most 2 * ceil(log2(n)) transactions more than the batch
+// itself (at most 11 in all for the default batch size of 20). If every subscription in that batch fails, it is
+// at most 2n - 1 transactions. pi-backend's own retry can add one fee per failed transaction. Subscriptions added
+// to the range during the split are run in parts of their own (see splitBatch).
 async function runBatch(
   settings: Settings,
   state: RunState,
@@ -165,7 +165,7 @@ async function runBatch(
   const range = `[${offset}, ${offset + limit})`;
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const result = await processBatch(settings, offset, limit, range);
+      const result = await processBatch(settings, state, offset, limit, range);
       await exitIfStopRequested();
       add(state, result);
       state.total = result.total;
@@ -261,10 +261,18 @@ async function countSubscriptions(settings: Settings): Promise<number> {
 // Runs one batch and logs what it did. In submit mode, the job calls the SDK to send only if its preview would
 // charge someone or turn someone's auto-renew off. State can change after that preview, so a transaction that
 // lands can pay a fee even if it changes no subscriptions.
-async function processBatch(settings: Settings, offset: number, limit: number, range: string): Promise<BatchResult> {
+async function processBatch(
+  settings: Settings,
+  state: RunState,
+  offset: number,
+  limit: number,
+  range: string,
+): Promise<BatchResult> {
   const { merchantSecret, serviceId, mode } = settings;
   const simulated = await simulate(settings, offset, limit);
   if (shutdown) return shutdown;
+  // If the send fails, splitting and paging still use the latest count from this preview.
+  state.total = simulated.total;
   if (mode === "simulate") return logBatch(range, mode, simulated);
   if (simulated.charged === 0 && simulated.failed === 0) {
     log(`${range} nothing due: skipped ${simulated.skipped} (not sent, no fee)`);

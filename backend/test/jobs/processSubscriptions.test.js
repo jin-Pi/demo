@@ -231,14 +231,32 @@ describe("processSubscriptions: splitting a batch that failed on chain", { concu
     assert.match(r.out, /charged 2, failed 0, skipped 0 of 3/);
   });
 
-  it("also runs subscriptions added to the range during a split, which the outer loop moves past", async () => {
-    // Counted 15, then 17: [15, 17) belongs to the failed batch [0, 20) but not to its halves [0, 8) and [8, 15).
-    const r = await job({}, { env: { FAKE_TOTAL: "15", FAKE_TOTAL_LATER: "17", FAKE_EVERY_DUE: "1", FAKE_BAD: "[3]" } });
+  it("splits a batch that grew from one subscription before its preview", async () => {
+    const r = await job({}, { env: { FAKE_TOTAL: "1", FAKE_TOTAL_LATER: "3", FAKE_EVERY_DUE: "1", FAKE_BAD: "[2]" } });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /running \[0, 8\) and \[8, 15\) separately/);
-    assert.match(r.out, /The service now has 17 subscription\(s\): also running \[15, 17\)\./);
-    assert.equal(r.count("FAKE submit 15 ok (limit 2)"), 1);
-    assert.match(r.out, /charged 16, failed 0, skipped 0 of 17 subscription\(s\); 1 batch\(es\) failed, including 1 subscription\(s\) that failed on chain on their own \(offset 3\)/);
+    assert.match(r.out, /running \[0, 2\) and \[2, 3\) separately/);
+    assert.equal(r.count("FAKE submit 0 ok (limit 2)"), 1);
+    assert.match(r.out, /charged 2, failed 0, skipped 0 of 3 .*\(offset 2\)/);
+  });
+
+  it("also runs subscriptions added to the range during a split, which the outer loop moves past", async () => {
+    // The count, preview and failed submit see 17. The split sees three more in the original range.
+    const r = await job({}, {
+      env: {
+        FAKE_TOTAL: "17",
+        FAKE_TOTAL_LATER: "20",
+        FAKE_TOTAL_LATER_AFTER_CALLS: "3",
+        FAKE_EVERY_DUE: "1",
+        FAKE_BAD: "[0]",
+      },
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /running \[0, 9\) and \[9, 17\) separately/);
+    assert.match(r.out, /The service now has 20 subscription\(s\): also running \[17, 20\)\./);
+    assert.equal(r.count("FAKE submit 17 ok (limit 3)"), 1);
+    // Offset 0 takes five splits to isolate. The additional range needs its own submit.
+    assert.equal(r.count("FAKE submit"), 12);
+    assert.match(r.out, /charged 19, failed 0, skipped 0 of 20 subscription\(s\); 1 batch\(es\) failed, including 1 subscription\(s\) that failed on chain on their own \(offset 0\)/);
   });
 
   it("charges every part of a batch whose first split succeeds, and still reports the batch", async () => {

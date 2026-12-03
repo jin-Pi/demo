@@ -13,8 +13,8 @@
 // that make any transaction including them fail on chain (transaction_failed, invokeHostFunctionTrapped), as
 // pi-backend reports it after its own retry (firstAttempt set) when FAKE_BAD_RETRIED=1.
 // Offsets in FAKE_FAILED_CHARGE have one failed charge and no successful charges.
-// FAKE_TOTAL is the service's subscription count; FAKE_TOTAL_LATER, if set, is what every call after the first
-// reports (a subscription added or removed during the run).
+// FAKE_TOTAL is the service's subscription count. After FAKE_TOTAL_LATER_AFTER_CALLS calls (default 1),
+// FAKE_TOTAL_LATER, if set, becomes the subscription count (a subscription added or removed during the run).
 // FAKE_DELAY_MS makes every call take that long (after its FAKE line), like a real network request.
 // Every call is printed as a "FAKE" line, so tests can count them.
 const Module = require("module");
@@ -29,6 +29,7 @@ class PiSubscriptionError extends Error {
 
 const TOTAL = Number(process.env.FAKE_TOTAL ?? 40);
 const TOTAL_LATER = Number(process.env.FAKE_TOTAL_LATER ?? TOTAL);
+const TOTAL_LATER_AFTER_CALLS = Number(process.env.FAKE_TOTAL_LATER_AFTER_CALLS ?? 1);
 const nothingDue = JSON.parse(process.env.FAKE_NOTHING_DUE ?? "[]");
 const failedCharge = JSON.parse(process.env.FAKE_FAILED_CHARGE ?? "[]");
 const steps = JSON.parse(process.env.FAKE_STEPS ?? "{}");
@@ -43,12 +44,10 @@ const delay = () => new Promise((resolve) => setTimeout(resolve, DELAY_MS));
 const calls = {};
 let previews = 0;
 let counts = 0;
-let firstCall = true;
+let totalCalls = 0;
 
 function total() {
-  const value = firstCall ? TOTAL : TOTAL_LATER;
-  firstCall = false;
-  return value;
+  return totalCalls++ < TOTAL_LATER_AFTER_CALLS ? TOTAL : TOTAL_LATER;
 }
 
 const badIn = (offset, limit, count) => bad.filter((i) => i >= offset && i < Math.min(offset + limit, count)).length;
@@ -104,12 +103,13 @@ const fake = {
           return batch(offset, limit, total());
         }
         const attempt = (calls[offset] = (calls[offset] ?? 0) + 1);
+        const count = total();
         let step = steps[offset] ? steps[offset][attempt - 1] : "ok";
-        if (step === "ok" && badIn(offset, limit, TOTAL_LATER) > 0) step = BAD_STEP;
+        if (step === "ok" && badIn(offset, limit, count) > 0) step = BAD_STEP;
         console.log(`FAKE submit ${offset} ${step} (limit ${limit})`);
         await delay();
         if (step === undefined) throw new Error(`no step scripted for offset ${offset}, attempt ${attempt}`);
-        const result = { txid: `tx${offset}-${attempt}`, ledger: 1, result: batch(offset, limit, total()) };
+        const result = { txid: `tx${offset}-${attempt}`, ledger: 1, result: batch(offset, limit, count) };
         if (step === `${RETRIED}ok`) return { ...result, firstAttempt: firstAttempt(offset, attempt) };
         if (step !== "ok") fail(step, offset, attempt);
         // Fill the pipe immediately before the job writes the transaction outcome.
